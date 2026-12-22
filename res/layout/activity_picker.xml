@@ -69,14 +69,6 @@
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/btn_done"
-                style="@style/TvButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Done"
-                android:visibility="gone" />
-
-            <Button
                 android:id="@+id/btn_new_folder"
                 style="@style/TvButton"
                 android:layout_width="wrap_content"

@@ -41,11 +41,13 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
   instead of `/storage/<uuid>` paths; folders are listed first, then the folder's files inline
   (dimmed, with sizes); the full breadcrumb is always visible; remembers the folder last
   used/selected for a download. D-pad shortcuts: **Right** jumps from the list to the bottom
-  buttons, **Left** cycles back. (In Browse files, Right jumps to **Done**.)
+  buttons, **Left** cycles back. **Back** closes the picker without changing folder; use **UP**
+  or the Up row to go up.
 - **Browse files** — the same TV-friendly browser in "Open a file" mode, with its own memory of
-  the last folder browsed (first use starts at your latest download folder). A **Done** button
-  (press Right from the list) closes the browser right where you are without navigating up, so
-  exiting doesn't overwrite the remembered folder; Back still walks up one folder.
+  the last folder browsed (first use starts at your latest download folder). **Back** always
+  closes the browser back to the previous screen from any folder (so exiting doesn't lose your
+  place); navigate up inside the browser with the **UP** button or the **Up a folder /
+  Storage locations** row at the top of the list.
 - **Open with chooser** — pressing OK on a file opens Grabber's own chooser:
   - **Stremio** is always listed first and plays the file in Stremio's built-in ExoPlayer (no
     plugin or add-on needed — see "How it works").

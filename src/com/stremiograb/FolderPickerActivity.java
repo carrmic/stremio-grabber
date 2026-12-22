@@ -60,7 +60,7 @@ public class FolderPickerActivity extends Activity {
 
     private ListView list;
     private TextView pathView, freeView, titleView, hintView;
-    private Button btnSelect, btnUp, btnNew, btnDone, btnGrant;
+    private Button btnSelect, btnUp, btnNew, btnGrant;
     private boolean browseMode = false;
     private View pickerView, grantView;
     private final List<Row> rows = new ArrayList<Row>();
@@ -86,19 +86,18 @@ public class FolderPickerActivity extends Activity {
         btnSelect = (Button) findViewById(R.id.btn_select);
         btnUp = (Button) findViewById(R.id.btn_up);
         btnNew = (Button) findViewById(R.id.btn_new_folder);
-        btnDone = (Button) findViewById(R.id.btn_done);
         btnGrant = (Button) findViewById(R.id.btn_grant_access);
         pickerView = findViewById(R.id.picker_main);
         grantView = findViewById(R.id.grant_view);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
         browseMode = MODE_BROWSE.equals(getIntent().getStringExtra(EXTRA_MODE));
+        hintView.setText("Up/down to move · OK opens a folder · Right jumps to the buttons · Back closes · Go up with UP or the Up row");
         if (browseMode) {
             titleView.setText("Open a file");
-            hintView.setText("Up/down to move · OK opens a folder or plays the file · Right jumps to DONE · Back goes up one folder · DONE closes the browser here");
+            hintView.setText("Up/down to move · OK opens a folder or plays the file · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
             btnNew.setVisibility(View.GONE);
             btnSelect.setVisibility(View.GONE);
-            btnDone.setVisibility(View.VISIBLE);
         }
 
         adapter = new ArrayAdapter<String>(this, R.layout.item_row, new ArrayList<String>()) {
@@ -152,29 +151,10 @@ public class FolderPickerActivity extends Activity {
                         btnSelect.requestFocus();
                         return true;
                     }
-                    if (browseMode && btnDone.getVisibility() == View.VISIBLE) {
-                        btnDone.requestFocus();
+                    if (browseMode && btnUp.isEnabled()) {
+                        btnUp.requestFocus();
                         return true;
                     }
-                }
-                return false;
-            }
-        });
-        // DONE closes Browse files from wherever you are, without navigating up;
-        // LEFT returns to the folder list.
-        btnDone.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        btnDone.setOnKeyListener(new View.OnKeyListener() {
-            @Override
-            public boolean onKey(View v, int keyCode, KeyEvent event) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN
-                        && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    list.requestFocus();
-                    return true;
                 }
                 return false;
             }
@@ -196,8 +176,7 @@ public class FolderPickerActivity extends Activity {
             public boolean onKey(View v, int keyCode, KeyEvent event) {
                 if (browseMode && event.getAction() == KeyEvent.ACTION_DOWN
                         && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    if (btnDone.getVisibility() == View.VISIBLE) btnDone.requestFocus();
-                    else list.requestFocus();
+                    list.requestFocus();
                     return true;
                 }
                 return false;
@@ -552,14 +531,8 @@ public class FolderPickerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (grantView.getVisibility() == View.VISIBLE) {
-            super.onBackPressed();
-            return;
-        }
-        if (!showingRoots) {
-            navigateUp();
-            return;
-        }
+        // Back always closes the browser back to the previous screen. Use the UP button
+        // or the "Up a folder" / "Storage locations" row to navigate up inside it.
         super.onBackPressed();
     }
 
