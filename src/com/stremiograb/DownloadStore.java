@@ -156,15 +156,27 @@ public final class DownloadStore {
         }
     }
 
-    /** Marks an item queued; priority=true puts it at the front of the queue (addedAt 0). */
+    /**
+     * Marks an item queued. With priority=true it goes to the very front of the queue:
+     * addedAt becomes one less than the smallest addedAt of all items, so it is strictly
+     * ahead of everything else (including previously prioritised or requeued items).
+     */
     public static synchronized void queueForStart(Context ctx, String id, boolean priority) {
         if (id == null) return;
         List<Item> items = load(ctx);
+        long minAddedAt = Long.MAX_VALUE;
+        for (Item it : items) {
+            if (it.addedAt < minAddedAt) minAddedAt = it.addedAt;
+        }
         for (Item it : items) {
             if (id.equals(it.id)) {
                 it.status = STATUS_QUEUED;
                 it.note = "";
-                it.addedAt = priority ? 0 : System.currentTimeMillis();
+                if (priority) {
+                    it.addedAt = (minAddedAt == Long.MAX_VALUE) ? 0 : minAddedAt - 1;
+                } else {
+                    it.addedAt = System.currentTimeMillis();
+                }
                 save(ctx, items);
                 return;
             }
