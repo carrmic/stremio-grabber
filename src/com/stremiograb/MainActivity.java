@@ -249,8 +249,10 @@ public class MainActivity extends Activity {
                                 excluded.add(it.hash.toLowerCase());
                             }
                         }
+                        String activeHash = (DownloadState.isRunning()
+                                && DownloadState.streaming) ? DownloadState.activeHash : null;
                         final StremioServer.StreamInfo si =
-                                StremioServer.findCurrentStream(prevProgress, excluded);
+                                StremioServer.findCurrentStream(prevProgress, excluded, activeHash);
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {

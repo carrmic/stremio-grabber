@@ -134,49 +134,65 @@ public class StremioServer {
      * @return stream info, or null if no engine with metadata is present
      */
     public static StreamInfo findCurrentStream(Map<String, Double> previousProgress) throws Exception {
-        return findCurrentStream(previousProgress, null);
+        return findCurrentStream(previousProgress, null, null);
     }
 
     /**
-     * @param excludedHashes torrent hashes that belong to Grabber's own unfinished
-     *                       downloads; they are ignored when other active engines exist,
-     *                       so "Now Playing" shows what Stremio's player is on.
+     * @param excludedHashes     torrent hashes belonging to Grabber's own unfinished
+     *                           downloads (they are streams too, but not necessarily
+     *                           what Stremio's player is playing).
+     * @param activeDownloadHash hash of the download Grabber is streaming right now, or
+     *                           null if Grabber itself has no open stream.
      */
     public static StreamInfo findCurrentStream(Map<String, Double> previousProgress,
-                                               java.util.Set<String> excludedHashes) throws Exception {
+                                               java.util.Set<String> excludedHashes,
+                                               String activeDownloadHash) throws Exception {
         JSONObject root = fetchAllStats();
 
         JSONObject bestEng = null;
         String bestHash = null;
         double bestScore = -1;
 
-        // Skip engines that belong to Grabber's own unfinished downloads — they are
-        // streams too, but they aren't what Stremio's player is playing.
-        Iterator<String> it = root.keys();
-        while (it.hasNext()) {
-            String hash = it.next();
-            if (excludedHashes != null && excludedHashes.contains(hash.toLowerCase())) {
-                continue;
-            }
-            JSONObject eng = root.optJSONObject(hash);
-            if (eng == null) continue;
-            JSONArray files = eng.optJSONArray("files");
-            if (files == null || files.length() == 0) continue; // metadata not loaded yet
+        // Pass 1: engines that aren't ours at all.
+        // Pass 2: an engine that is also one of our downloads, but only when it has a
+        //         stream that isn't Grabber's own — e.g. the movie being downloaded is
+        //         also currently playing in Stremio (2 open streams instead of 1).
+        for (int pass = 0; pass < 2 && bestEng == null; pass++) {
+            Iterator<String> it = root.keys();
+            while (it.hasNext()) {
+                String hash = it.next();
+                String lower = hash.toLowerCase();
+                boolean excluded = excludedHashes != null && excludedHashes.contains(lower);
+                if (pass == 0 && excluded) continue;
+                if (pass == 1 && !excluded) continue;
+                JSONObject eng = root.optJSONObject(hash);
+                if (eng == null) continue;
+                JSONArray files = eng.optJSONArray("files");
+                if (files == null || files.length() == 0) continue; // metadata not loaded yet
 
-            double downloaded = eng.optDouble("downloaded", 0);
-            double speed = eng.optDouble("downloadSpeed", 0);
-            int peers = eng.optInt("peers", 0);
-            JSONArray sel = eng.optJSONArray("selections");
-            boolean hasSelection = sel != null && sel.length() > 0;
+                JSONArray sel = eng.optJSONArray("selections");
+                int selCount = sel == null ? 0 : sel.length();
+                if (pass == 1) {
+                    boolean ourStreamHere = activeDownloadHash != null
+                            && activeDownloadHash.equalsIgnoreCase(hash);
+                    int needed = ourStreamHere ? 2 : 1;
+                    if (selCount < needed) continue;
+                }
 
-            double score = (hasSelection ? 1e7 : 0)
-                    + (speed > 0 ? 5e6 : 0)
-                    + (peers > 0 ? 1e6 : 0)
-                    + Math.min(downloaded, 9e5);
-            if (score > bestScore) {
-                bestScore = score;
-                bestEng = eng;
-                bestHash = hash;
+                double downloaded = eng.optDouble("downloaded", 0);
+                double speed = eng.optDouble("downloadSpeed", 0);
+                int peers = eng.optInt("peers", 0);
+                boolean hasSelection = selCount > 0;
+
+                double score = (hasSelection ? 1e7 : 0)
+                        + (speed > 0 ? 5e6 : 0)
+                        + (peers > 0 ? 1e6 : 0)
+                        + Math.min(downloaded, 9e5);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestEng = eng;
+                    bestHash = hash;
+                }
             }
         }
         if (bestEng == null) return null;

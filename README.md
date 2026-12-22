@@ -17,7 +17,9 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
 
 - **Now Playing in Stremio** — reads Stremio's local stats endpoint to show the file Stremio's
   player is on. Engines that belong to Grabber's own unfinished downloads are ignored, so a
-  background download never masquerades as "Now Playing" while you watch something else.
+  background download never masquerades as "Now Playing" while you watch something else. When
+  you download the exact movie that is currently playing, it still shows as Now Playing
+  (Grabber detects that the engine has a second open stream besides its own download).
 - **My Downloads** — a persistent list of downloads:
   - **Download This Stream…** adds the currently playing video. It starts right away when idle,
     or waits as **Queued** when another download is running.

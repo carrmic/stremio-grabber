@@ -18,6 +18,9 @@ public final class DownloadState {
     public static volatile double speed = 0;
     public static volatile boolean moving = false;
     public static volatile String activeItemId = null;
+    public static volatile String activeHash = null;
+    /** True while Grabber's own HTTP stream to Stremio's server is connected. */
+    public static volatile boolean streaming = false;
     public static volatile long updatedAt = 0;
 
     private DownloadState() {

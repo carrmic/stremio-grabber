@@ -317,6 +317,8 @@ public class DownloadService extends Service {
                         if (part.exists()) part.delete();
                     }
                     DownloadState.moving = false;
+                    DownloadState.streaming = false;
+                    DownloadState.activeHash = hash;
                     DownloadState.total = size;
                     DownloadState.bytes = part.exists() ? part.length() : 0;
                     DownloadState.speed = 0;
@@ -445,6 +447,7 @@ public class DownloadService extends Service {
                             if (code != 200 && code != 206) {
                                 throw new IOException("Stremio server returned HTTP " + code);
                             }
+                            DownloadState.streaming = true;
                             if (code == 200 && downloaded > 0) {
                                 new FileOutputStream(part, false).close();
                                 downloaded = 0;
@@ -493,6 +496,7 @@ public class DownloadService extends Service {
                             }
                             c.disconnect();
                             c = null;
+                            DownloadState.streaming = false;
                             DownloadState.bytes = downloaded;
                             if (total <= 0) {
                                 total = downloaded;
@@ -504,6 +508,7 @@ public class DownloadService extends Service {
                         } catch (CancelException ce) {
                             throw ce;
                         } catch (IOException e) {
+                            DownloadState.streaming = false;
                             if (c != null) {
                                 try { c.disconnect(); } catch (Exception ignored) {}
                             }
@@ -584,6 +589,8 @@ public class DownloadService extends Service {
                     }
                     worker = null;
                     DownloadState.activeItemId = null;
+                    DownloadState.activeHash = null;
+                    DownloadState.streaming = false;
                     DownloadStore.Item next = nextQueued(DownloadService.this);
                     if (next != null) {
                         startItem(DownloadService.this, next, null, false);
