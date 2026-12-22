@@ -1,0 +1,178 @@
+package com.stremiograb;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.widget.Button;
+import android.widget.TextView;
+
+import java.io.File;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Home screen: Stream Grabber (downloader screen) and Browse files, plus a live status
+ * line for the active/paused downloads. Downloads keep running in the background.
+ */
+public class HomeActivity extends Activity {
+    private Button btnStart, btnBrowse;
+    private TextView statusText;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            updateStatus();
+            if (hasWindowFocus() && !isHomeButtonFocused()) {
+                btnStart.requestFocus();
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    private boolean isHomeButtonFocused() {
+        View cf = getCurrentFocus();
+        return cf == btnStart || cf == btnBrowse;
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_home);
+        btnStart = (Button) findViewById(R.id.btn_start_grabber);
+        btnBrowse = (Button) findViewById(R.id.btn_browse_files);
+        statusText = (TextView) findViewById(R.id.home_status);
+
+        btnStart.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, MainActivity.class));
+            }
+        });
+        btnBrowse.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(HomeActivity.this, FolderPickerActivity.class);
+                i.putExtra(FolderPickerActivity.EXTRA_MODE, FolderPickerActivity.MODE_BROWSE);
+                startActivity(i);
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.removeCallbacks(ticker);
+        handler.post(ticker);
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(ticker);
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !isHomeButtonFocused()) {
+            btnStart.requestFocus();
+        }
+    }
+
+    private void updateStatus() {
+        String st = DownloadState.state;
+        int good = getResources().getColor(R.color.good);
+        int bad = getResources().getColor(R.color.bad);
+        int accent = getResources().getColor(R.color.accent);
+        int muted = getResources().getColor(R.color.text_muted);
+
+        if (DownloadState.RUNNING.equals(st)) {
+            StringBuilder sb = new StringBuilder("Downloading  ");
+            sb.append(DownloadState.fileName).append("\n");
+            sb.append(DownloadService.fmtSize2(DownloadState.bytes));
+            if (DownloadState.total > 0) {
+                sb.append(" / ").append(DownloadService.fmtSize2(DownloadState.total));
+                sb.append(String.format(Locale.US, "  (%.1f%%)",
+                        DownloadState.bytes * 100.0 / DownloadState.total));
+            }
+            sb.append("  •  ").append(DownloadService.fmtSize2((long) DownloadState.speed)).append("/s");
+            sb.append("  •  running in background");
+            int waiting = queuedCount();
+            if (waiting > 0) sb.append("  •  ").append(waiting).append(" queued");
+            statusText.setText(sb.toString());
+            statusText.setTextColor(good);
+            return;
+        }
+
+        // Not running: summarize the downloads list.
+        List<DownloadStore.Item> items = DownloadStore.load(this);
+        DownloadStore.Item paused = null;
+        DownloadStore.Item queued = null;
+        DownloadStore.Item error = null;
+        DownloadStore.Item done = null;
+        int otherWaiting = 0;
+        for (DownloadStore.Item it : items) {
+            if (DownloadStore.STATUS_PAUSED.equals(it.status) && paused == null) paused = it;
+            else if (DownloadStore.STATUS_QUEUED.equals(it.status)) {
+                if (queued == null) queued = it;
+            } else if (DownloadStore.STATUS_ERROR.equals(it.status) && error == null) error = it;
+            else if (DownloadStore.STATUS_DONE.equals(it.status)) done = it;
+            if (DownloadStore.STATUS_PAUSED.equals(it.status)
+                    || DownloadStore.STATUS_QUEUED.equals(it.status)) {
+                otherWaiting++;
+            }
+        }
+        String extra = "";
+        if (otherWaiting > 1) extra = "  (+" + (otherWaiting - 1) + " more)";
+        if (paused != null) {
+            File part = paused.partFile();
+            long bytes = part.exists() ? part.length() : 0;
+            statusText.setText("Download paused — " + paused.name + extra + "\n"
+                    + progressLine(bytes, paused.size)
+                    + " — open Stream Grabber to resume.");
+            statusText.setTextColor(accent);
+            return;
+        }
+        if (error != null) {
+            statusText.setText("Download failed — " + error.name + ": " + error.note
+                    + "\nOpen Stream Grabber to retry or cancel it.");
+            statusText.setTextColor(bad);
+            return;
+        }
+        if (queued != null) {
+            statusText.setText("Waiting to start — " + queued.name + extra
+                    + "\nOpen Stream Grabber to start it.");
+            statusText.setTextColor(accent);
+            return;
+        }
+        if (done != null) {
+            statusText.setText("Download complete — " + done.name + "\n"
+                    + StorageLabels.prettyPath(this, done.destDir));
+            statusText.setTextColor(good);
+            return;
+        }
+        statusText.setText("No download running.");
+        statusText.setTextColor(muted);
+    }
+
+    private int queuedCount() {
+        int n = 0;
+        for (DownloadStore.Item it : DownloadStore.load(this)) {
+            if (DownloadStore.STATUS_QUEUED.equals(it.status)) n++;
+        }
+        return n;
+    }
+
+    private static String progressLine(long bytes, long total) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(DownloadService.fmtSize2(bytes));
+        if (total > 0) {
+            sb.append(" / ").append(DownloadService.fmtSize2(total));
+            sb.append(String.format(Locale.US, "  (%.1f%%)", bytes * 100.0 / total));
+        }
+        return sb.toString();
+    }
+}

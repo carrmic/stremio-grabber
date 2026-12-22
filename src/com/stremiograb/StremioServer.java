@@ -1,0 +1,302 @@
+package com.stremiograb;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Talks to Stremio's built-in streaming server on 127.0.0.1:11470 to discover what is
+ * currently being played. The same server also hands out the video bytes over HTTP, which
+ * is what DownloadService uses.
+ */
+public class StremioServer {
+    public static final String BASE = "http://127.0.0.1:11470";
+
+    public static class FileEntry {
+        public int idx;
+        public String name;
+        public String path;
+        public long length;
+    }
+
+    public static class StreamInfo {
+        public String infoHash;
+        public String torrentName;
+        public String fileName;
+        public String filePath;
+        public int fileIdx;
+        public long length;
+        public long downloaded;
+        public double streamProgress; // 0..1
+        public int peers;
+        public double speed; // bytes/sec
+        public String url;
+        /** Subtitle files bundled in the same torrent, as "idx\tname". */
+        public List<String> subtitles = new ArrayList<String>();
+    }
+
+    private static final String[] VIDEO_EXTS = {
+            ".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm",
+            ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".ogm", ".3gp"
+    };
+
+    private static final String[] SUBTITLE_EXTS = {
+            ".srt", ".vtt", ".ass", ".ssa", ".sub", ".smi"
+    };
+
+    private static boolean isSubtitle(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        for (String ext : SUBTITLE_EXTS) {
+            if (lower.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    public static String urlEncodeSegment(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
+    private static String httpGet(String urlStr, int timeoutMs) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        c.setConnectTimeout(Math.min(timeoutMs, 3000));
+        c.setReadTimeout(timeoutMs);
+        c.setUseCaches(false);
+        c.setRequestProperty("Accept", "application/json");
+        try {
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IOException("HTTP " + code + " from Stremio server");
+            }
+            InputStream in = c.getInputStream();
+            try {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    bo.write(buf, 0, n);
+                }
+                return bo.toString("UTF-8");
+            } finally {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    public static JSONObject fetchAllStats() throws Exception {
+        return new JSONObject(httpGet(BASE + "/stats.json", 3000));
+    }
+
+    private static boolean isVideo(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        for (String ext : VIDEO_EXTS) {
+            if (lower.endsWith(ext)) return true;
+        }
+        return false;
+    }
+
+    private static String extOf(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot).toLowerCase() : "";
+    }
+
+    /**
+     * Finds the file Stremio is currently playing.
+     *
+     * @param previousProgress map of "infoHash:fileIdx" -> streamProgress from the previous
+     *                         poll; updated in place so the next call can detect which
+     *                         file's progress is advancing.
+     * @return stream info, or null if no engine with metadata is present
+     */
+    public static StreamInfo findCurrentStream(Map<String, Double> previousProgress) throws Exception {
+        return findCurrentStream(previousProgress, null);
+    }
+
+    /**
+     * @param excludedHashes torrent hashes that belong to Grabber's own unfinished
+     *                       downloads; they are ignored when other active engines exist,
+     *                       so "Now Playing" shows what Stremio's player is on.
+     */
+    public static StreamInfo findCurrentStream(Map<String, Double> previousProgress,
+                                               java.util.Set<String> excludedHashes) throws Exception {
+        JSONObject root = fetchAllStats();
+
+        JSONObject bestEng = null;
+        String bestHash = null;
+        double bestScore = -1;
+
+        // Skip engines that belong to Grabber's own unfinished downloads — they are
+        // streams too, but they aren't what Stremio's player is playing.
+        Iterator<String> it = root.keys();
+        while (it.hasNext()) {
+            String hash = it.next();
+            if (excludedHashes != null && excludedHashes.contains(hash.toLowerCase())) {
+                continue;
+            }
+            JSONObject eng = root.optJSONObject(hash);
+            if (eng == null) continue;
+            JSONArray files = eng.optJSONArray("files");
+            if (files == null || files.length() == 0) continue; // metadata not loaded yet
+
+            double downloaded = eng.optDouble("downloaded", 0);
+            double speed = eng.optDouble("downloadSpeed", 0);
+            int peers = eng.optInt("peers", 0);
+            JSONArray sel = eng.optJSONArray("selections");
+            boolean hasSelection = sel != null && sel.length() > 0;
+
+            double score = (hasSelection ? 1e7 : 0)
+                    + (speed > 0 ? 5e6 : 0)
+                    + (peers > 0 ? 1e6 : 0)
+                    + Math.min(downloaded, 9e5);
+            if (score > bestScore) {
+                bestScore = score;
+                bestEng = eng;
+                bestHash = hash;
+            }
+        }
+        if (bestEng == null) return null;
+
+        JSONArray files = bestEng.getJSONArray("files");
+        List<FileEntry> entries = new ArrayList<FileEntry>();
+        for (int i = 0; i < files.length(); i++) {
+            JSONObject f = files.optJSONObject(i);
+            if (f == null) continue;
+            FileEntry fe = new FileEntry();
+            fe.idx = i;
+            fe.name = f.optString("name", "file " + i);
+            fe.path = f.optString("path", fe.name);
+            fe.length = f.optLong("length", 0);
+            entries.add(fe);
+        }
+        if (entries.isEmpty()) return null;
+
+        List<FileEntry> candidates = new ArrayList<FileEntry>();
+        for (FileEntry fe : entries) {
+            if (isVideo(fe.name)) candidates.add(fe);
+        }
+        if (candidates.isEmpty()) candidates.addAll(entries);
+        Collections.sort(candidates, new Comparator<FileEntry>() {
+            @Override
+            public int compare(FileEntry a, FileEntry b) {
+                return Long.compare(b.length, a.length);
+            }
+        });
+
+        int limit = Math.min(candidates.size(), 5);
+        List<StreamInfo> infos = new ArrayList<StreamInfo>();
+        Map<String, Double> newProg = new LinkedHashMap<String, Double>();
+
+        for (int i = 0; i < limit; i++) {
+            FileEntry fe = candidates.get(i);
+            StreamInfo si = new StreamInfo();
+            si.infoHash = bestHash;
+            si.fileIdx = fe.idx;
+            si.torrentName = bestEng.optString("name", fe.name);
+            si.fileName = fe.name;
+            si.filePath = fe.path;
+            si.length = fe.length;
+            si.downloaded = bestEng.optLong("downloaded", 0);
+            si.peers = bestEng.optInt("peers", 0);
+            si.speed = bestEng.optDouble("downloadSpeed", 0);
+            si.streamProgress = 0;
+            try {
+                JSONObject st = new JSONObject(httpGet(
+                        BASE + "/" + bestHash + "/" + fe.idx + "/stats.json", 2500));
+                if (st.has("streamProgress")) {
+                    si.streamProgress = st.optDouble("streamProgress", 0);
+                }
+                String sn = st.optString("streamName", "");
+                if (sn.length() > 0) si.fileName = sn;
+                long sl = st.optLong("streamLen", 0);
+                if (sl > 0) si.length = sl;
+                String tn = st.optString("name", "");
+                if (tn.length() > 0) si.torrentName = tn;
+            } catch (Exception ignored) {
+            }
+            newProg.put(bestHash + ":" + fe.idx, si.streamProgress);
+            infos.add(si);
+        }
+
+        StreamInfo chosen = null;
+
+        // 1) The file whose download progress moved since the last poll is the one playing.
+        double bestDelta = 0;
+        if (previousProgress != null) {
+            for (StreamInfo si : infos) {
+                Double old = previousProgress.get(si.infoHash + ":" + si.fileIdx);
+                if (old == null) continue;
+                double delta = si.streamProgress - old;
+                if (Math.abs(delta) > 1e-9 && Math.abs(delta) > bestDelta) {
+                    bestDelta = Math.abs(delta);
+                    chosen = si;
+                }
+            }
+        }
+
+        // 2) Only one video candidate: it must be the one.
+        if (chosen == null && infos.size() == 1) {
+            chosen = infos.get(0);
+        }
+
+        // 3) Fall back to the largest partially-downloaded video file.
+        if (chosen == null) {
+            StreamInfo partial = null;
+            for (StreamInfo si : infos) {
+                if (si.streamProgress > 0 && si.streamProgress < 0.9999) {
+                    if (partial == null || si.streamProgress > partial.streamProgress) {
+                        partial = si;
+                    }
+                }
+            }
+            if (partial != null) chosen = partial;
+        }
+
+        // 4) Last resort: first candidate (largest video file).
+        if (chosen == null) chosen = infos.get(0);
+
+        if (previousProgress != null) {
+            previousProgress.clear();
+            previousProgress.putAll(newProg);
+        }
+
+        chosen.url = BASE + "/" + bestHash + "/" + chosen.fileIdx + "/"
+                + urlEncodeSegment(chosen.fileName);
+        // Collect any subtitle files bundled in the same torrent (e.g. YTS .srt files).
+        for (FileEntry fe : entries) {
+            if (isSubtitle(fe.name)) {
+                chosen.subtitles.add(fe.idx + "\t" + fe.name);
+            }
+        }
+        return chosen;
+    }
+
+    @SuppressWarnings("unused")
+    private static Map<String, Double> emptyMap() {
+        return new HashMap<String, Double>();
+    }
+}

@@ -1,0 +1,16 @@
+# Build output
+build/
+*.apk
+*.apk.idsig
+
+# Signing keys
+*.keystore
+*.jks
+
+# Local / IDE files
+local.properties
+.idea/
+*.iml
+*.log
+.DS_Store
+Thumbs.db

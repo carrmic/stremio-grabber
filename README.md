@@ -1,0 +1,161 @@
+# Stremio Grabber
+
+An Android TV (leanback) app for the Nvidia Shield that detects what **Stremio** is currently
+playing through Stremio's local streaming server and saves that video to a USB drive or internal
+storage. It also includes a TV-friendly file browser that can open local files in Stremio's
+built-in player or in any installed player (VLC, etc.).
+
+> **Not affiliated with or endorsed by Stremio.** Stremio Grabber does not bypass DRM and does
+> not fetch anything Stremio isn't already streaming: it pulls the playing file over HTTP from
+> Stremio's own local server on `127.0.0.1:11470`. Use it only with content you have the right
+> to download.
+
+Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attached to
+[Releases](../../releases).
+
+## Features
+
+- **Now Playing in Stremio** — reads Stremio's local stats endpoint to show the file Stremio's
+  player is on. Engines that belong to Grabber's own unfinished downloads are ignored, so a
+  background download never masquerades as "Now Playing" while you watch something else.
+- **My Downloads** — a persistent list of downloads:
+  - **Download This Stream…** adds the currently playing video. It starts right away when idle,
+    or waits as **Queued** when another download is running.
+  - One download runs at a time. Select a row and press OK for:
+    - **Pause download** (keeps the partial file)
+    - **Resume download / Start now** (switches the active download by pausing the current one)
+    - **Cancel download…** (confirmation dialog; deletes the partial file, removes the item, and
+      cannot be resumed)
+    - **Play (Open with…)** and **Remove from list** for completed downloads
+  - Each row shows the file name, live bytes / total / percent / speed, a thin progress bar,
+    status, and the friendly destination path.
+- **Resumable background downloads** — runs as a foreground service with a notification and wake
+  lock, so it keeps downloading while you back out to the home screen or browse files. Partial
+  downloads (`.part`) resume with HTTP `Range` requests after a pause, app restart, or kill.
+- **Move partial on destination change** — picking a new folder for an existing download moves
+  the `.part` file there (copy + delete across USB volumes) and continues from its bytes.
+- **Bundled subtitles** — subtitle files in the same torrent (`.srt`, `.vtt`, `.ass`, `.ssa`,
+  `.sub`, `.smi`) are fetched from Stremio's local server after the video completes and saved
+  next to it with their original names (so matching `.srt` files are auto-loaded by players).
+- **Destination picker** — friendly storage names and breadcrumbs such as `16GB PNY › Stremio`
+  instead of `/storage/<uuid>` paths; folders are listed first, then the folder's files inline
+  (dimmed, with sizes); the full breadcrumb is always visible; remembers the folder last
+  used/selected for a download. D-pad shortcuts: **Right** jumps from the list to the bottom
+  buttons, **Left** cycles back. (In Browse files, Right jumps to **Done**.)
+- **Browse files** — the same TV-friendly browser in "Open a file" mode, with its own memory of
+  the last folder browsed (first use starts at your latest download folder). A **Done** button
+  (press Right from the list) closes the browser right where you are without navigating up, so
+  exiting doesn't overwrite the remembered folder; Back still walks up one folder.
+- **Open with chooser** — pressing OK on a file opens Grabber's own chooser:
+  - **Stremio** is always listed first and plays the file in Stremio's built-in ExoPlayer (no
+    plugin or add-on needed — see "How it works").
+  - Other apps registered for the file type (VLC, Gallery, X-plore, …) follow below and receive
+    a read-only `content://` URI with a temporary read grant.
+  - Nothing is ever saved as a default; the chooser is shown every time.
+- **Home screen** — **Stream Grabber** and **Browse files** with a live download status line.
+- All screens are D-pad navigable and use a dark theme with Stremio-blue accents.
+
+## Requirements
+
+- Android TV device (developed and tested on Nvidia Shield, Android 11 / API 30).
+- [Stremio](https://www.stremio.com/) installed and running with something playing.
+- Android's **All files access** permission (the app opens the system grant screen when needed).
+- A USB drive or internal storage with enough free space.
+
+## Install
+
+1. Download `StremioGrab.apk` from [Releases](../../releases).
+2. Sideload it: `adb install -r StremioGrab.apk`.
+3. Open **Stremio Grabber** from the TV's apps row, pick **Stream Grabber**, and grant All files
+   access when prompted (or run
+   `adb shell appops set com.stremiograb MANAGE_EXTERNAL_STORAGE allow`).
+
+## How it works
+
+Stremio for Android runs a local streaming server on `127.0.0.1:11470`. Grabber uses:
+
+- `GET /stats.json` — lists active torrent engines (files, peers, downloaded, selections).
+- `GET /<infoHash>/<idx>/stats.json` — per-file `streamName`, `streamLen`, `streamProgress`.
+- `GET /<infoHash>/<idx>/<filename>` — the video itself, with HTTP `Range` support.
+
+Downloads are fetched from that local URL into `<folder>/<name>.part`, resumed with
+`Range: bytes=<n>-`, then renamed on completion. Stremio's server keeps an engine alive while
+our stream is connected and recreates an engine from its info hash on demand.
+
+**Playing a local file in Stremio without a plugin:** Stremio's TV app has no intent handler for
+local video files, but its built-in player accepts a player deep link. Grabber starts a tiny
+loopback HTTP server (`LocalStreamServer`, with `Range` support), then launches:
+
+```
+stremio:///player/<token>
+```
+
+where `<token>` is `base64( zlib( {"url":"http://127.0.0.1:<port>/stream/<id>/<name>"} ) )`
+URL-encoded — the same encoding stremio-core uses for its stream deep links. Stremio's internal
+ExoPlayer opens the URL directly. A foreground service keeps Grabber's process alive while
+Stremio streams and stops itself after 20 minutes without requests.
+
+Other players are opened with `ACTION_VIEW` against a read-only
+`content://com.stremiograb.files/...` URI (custom `ContentProvider`, `exported=false`,
+temporary read grant).
+
+## Project layout
+
+```
+AndroidManifest.xml          manifest (leanback launcher, services, provider, queries)
+src/com/stremiograb/
+  HomeActivity.java          launcher home screen + live status
+  MainActivity.java          Now Playing, My Downloads list, item actions, cancel confirm
+  FolderPickerActivity.java  D-pad folder/file browser (destination + browse modes)
+  OpenWithActivity.java      custom Open with chooser (Stremio first, then registered apps)
+  DownloadService.java       foreground download service (queue, pause, cancel, move, subs)
+  LocalStreamServer.java     loopback HTTP server for Stremio playback
+  LocalStreamService.java    foreground keep-alive while Stremio plays
+  LocalFileProvider.java     read-only content:// provider for external players
+  DownloadStore.java         persistent My Downloads list (SharedPreferences JSON)
+  StremioServer.java         Stremio local-server stats client + Now Playing detection
+  StorageLabels.java         friendly drive names / breadcrumb paths
+  DownloadState.java         in-process live download state
+res/                         layouts, drawables, colors, strings, banner & icon
+build.ps1                    builds and signs StremioGrab.apk (no Gradle needed)
+```
+
+Plain Java, no AndroidX or third-party libraries. Built with the Android SDK command-line tools
+(`aapt2`, `javac`, `d8`, `zipalign`, `apksigner`).
+
+## Build
+
+Requirements:
+
+- Windows with PowerShell
+- JDK 21 (`javac`, `java`, `keytool` on `PATH`, via `JAVA_HOME`, or from Android Studio's JBR)
+- Android SDK with platform `android-33` and build-tools 36.x (or newer), found through
+  `ANDROID_HOME` / `ANDROID_SDK_ROOT` or the default `%LOCALAPPDATA%\Android\Sdk` path
+
+```powershell
+.\build.ps1
+adb install -r .\StremioGrab.apk
+```
+
+`build.ps1` generates a local `stremiograb.keystore` (password/alias `stremiograb`) if one
+doesn't exist. The keystore and the built APK are git-ignored — generate your own key for
+distributed builds.
+
+## Limitations / notes
+
+- Downloads only work while Stremio's local server is alive. If Stremio is killed, the download
+  stops with an error after its retry window; the `.part` remains and can be resumed later
+  (Stremio's server rebuilds the torrent engine from the info hash, which can take a moment).
+- Only the video file Stremio is playing is downloaded (one file per download; multiple
+  downloads are queued one at a time).
+- Subtitles are fetched only when the torrent itself bundles subtitle files. Stremio's online
+  subtitle add-ons (OpenSubtitles, etc.) are not fetched.
+- When opening a file in Stremio via the player deep link, Stremio receives only the video URL
+  and does not auto-load sidecar `.srt` files from the same folder.
+- The app is tailored to Stremio's Android TV app (package `com.stremio.one`) and the local
+  server API used by that version; Stremio updates could change the undocumented endpoints.
+- Use only with content you are entitled to download. You are responsible for how you use it.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
