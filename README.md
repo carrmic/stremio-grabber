@@ -32,8 +32,10 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
     - **Cancel download…** (confirmation dialog; deletes the partial file, removes the item, and
       cannot be resumed)
     - **Play (Open with…)** and **Remove from list** for completed downloads
-  - Each row shows the file name, live bytes / total / percent / speed, a thin progress bar,
-    status, and the friendly destination path.
+  - Each row shows the file name, live bytes / total / percent / speed / ETA, a thin progress
+    bar, status, and the friendly destination path. Speed is smoothed with an exponential moving
+    average (α 0.2 per 1-second sample, ~5 s time constant) and the ETA is rounded to 5-second
+    steps so it doesn't twitch with bursty torrent speeds.
 - **Resumable background downloads** — runs as a foreground service with a notification and wake
   lock, so it keeps downloading while you back out to the home screen or browse files. Partial
   downloads (`.part`) resume with HTTP `Range` requests after a pause, app restart, or kill.

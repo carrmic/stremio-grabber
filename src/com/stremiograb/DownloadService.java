@@ -143,6 +143,8 @@ public class DownloadService extends Service {
         if (remainingBytes <= 0) return "0s";
         if (speedBps <= 0) return null;
         long secs = (long) Math.ceil(remainingBytes / speedBps);
+        // Round to 5-second steps so small speed wobbles don't make the ETA twitch.
+        if (secs >= 15) secs = Math.max(15, ((secs + 2) / 5) * 5);
         if (secs < 60) return secs + "s";
         if (secs < 3600) return String.format(Locale.US, "%dm %02ds", secs / 60, secs % 60);
         if (secs <= 99L * 3600 + 3599) {
@@ -374,6 +376,7 @@ public class DownloadService extends Service {
                                 long winStart = System.currentTimeMillis();
                                 long winBytes = 0;
                                 long lastUi = 0;
+                                double emaCopy = -1;
                                 FileOutputStream mout = null;
                                 InputStream min = null;
                                 try {
@@ -389,13 +392,14 @@ public class DownloadService extends Service {
                                         if (now - winStart >= 500) {
                                             double sp = (copied - winBytes) * 1000.0
                                                     / Math.max(1, now - winStart);
+                                            emaCopy = emaCopy < 0 ? sp : (emaCopy * 0.7 + sp * 0.3);
                                             winBytes = copied;
                                             winStart = now;
                                             DownloadState.bytes = copied;
-                                            DownloadState.speed = sp;
+                                            DownloadState.speed = emaCopy;
                                             if (now - lastUi >= 1000) {
                                                 lastUi = now;
-                                                notifyMoving(safe, copied, srcLen, sp);
+                                                notifyMoving(safe, copied, srcLen, emaCopy);
                                             }
                                         }
                                     }
@@ -447,6 +451,10 @@ public class DownloadService extends Service {
                     int stagnantAttempts = 0;
                     long lastProgressBytes = downloaded;
                     long lastNotify = 0;
+                    // Smoothed transfer speed: exponential moving average of the 1-second
+                    // samples (alpha 0.2 ≈ 5-second time constant), so the speed and ETA
+                    // don't jump around when the torrent delivers data in bursts.
+                    double emaSpeed = -1;
 
                     while (true) {
                         checkAbort();
@@ -501,14 +509,15 @@ public class DownloadService extends Service {
                                     if (now - windowStart >= 1000) {
                                         double sp = (downloaded - windowBytes) * 1000.0
                                                 / Math.max(1, now - windowStart);
+                                        emaSpeed = emaSpeed < 0 ? sp : (emaSpeed * 0.8 + sp * 0.2);
                                         windowBytes = downloaded;
                                         windowStart = now;
                                         DownloadState.bytes = downloaded;
                                         DownloadState.total = total;
-                                        DownloadState.speed = sp;
+                                        DownloadState.speed = emaSpeed;
                                         if (now - lastNotify >= 1000) {
                                             lastNotify = now;
-                                            notifyProgress(safe, downloaded, total, sp);
+                                            notifyProgress(safe, downloaded, total, emaSpeed);
                                         }
                                     }
                                 }
