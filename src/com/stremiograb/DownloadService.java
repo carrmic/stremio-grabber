@@ -47,6 +47,8 @@ public class DownloadService extends Service {
 
     public static volatile boolean pauseRequested = false;
     public static volatile boolean cancelRequested = false;
+    /** When true, a pause puts the current item back into the queue (used when switching downloads). */
+    public static volatile boolean pauseToQueue = false;
 
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
@@ -258,6 +260,7 @@ public class DownloadService extends Service {
         }
         pauseRequested = false;
         cancelRequested = false;
+        pauseToQueue = false;
 
         Notification startNotif = builder()
                 .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -562,8 +565,13 @@ public class DownloadService extends Service {
                     DownloadState.moving = false;
                     DownloadState.speed = 0;
                     if (part != null && part.exists()) DownloadState.bytes = part.length();
+                    // Switching to another download puts this one back in the queue (keeping
+                    // its original place in line) so it resumes after the chosen one ends.
+                    // A normal Pause leaves it as Paused until the user resumes it.
+                    boolean requeue = pauseToQueue;
+                    pauseToQueue = false;
                     DownloadStore.updateStatus(DownloadService.this, itemId,
-                            DownloadStore.STATUS_PAUSED, "");
+                            requeue ? DownloadStore.STATUS_QUEUED : DownloadStore.STATUS_PAUSED, "");
                     DownloadState.set(DownloadState.PAUSED, safe, "", "");
                     removeForegroundNotification();
                 } catch (CancelException ce) {
@@ -583,6 +591,7 @@ public class DownloadService extends Service {
                     notifyError(safe, msg);
                     removeForegroundNotification();
                 } finally {
+                    pauseToQueue = false;
                     DownloadState.moving = false;
                     if (wakeLock != null && wakeLock.isHeld()) {
                         try { wakeLock.release(); } catch (Exception ignored) {}

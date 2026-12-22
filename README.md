@@ -25,7 +25,10 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
     or waits as **Queued** when another download is running.
   - One download runs at a time. Select a row and press OK for:
     - **Pause download** (keeps the partial file)
-    - **Resume download / Start now** (switches the active download by pausing the current one)
+    - **Resume download / Start now** — switches the active download: the current one is
+      automatically put back into the queue (keeping its original place in line), so it resumes
+      after the chosen one finishes. Queued items run oldest-first; manually paused items stay
+      paused until resumed; queued rows show any partial bytes already downloaded.
     - **Cancel download…** (confirmation dialog; deletes the partial file, removes the item, and
       cannot be resumed)
     - **Play (Open with…)** and **Remove from list** for completed downloads

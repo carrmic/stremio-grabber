@@ -171,7 +171,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Select a download and press OK for Pause, Resume, or Cancel. One download runs at a time; new ones wait in the queue until you start them or the current one ends."
+        android:text="Select a download and press OK for Pause, Resume, or Cancel. One runs at a time; choosing Start now on another item moves the current one back into the queue so it resumes afterwards."
         android:textColor="@color/text_muted"
         android:textSize="11sp"
         android:maxLines="2" />

@@ -407,10 +407,19 @@ public class MainActivity extends Activity {
                 detailV.setText("Downloading  •  "
                         + StorageLabels.prettyPath(MainActivity.this, it.destDir));
             } else if (DownloadStore.STATUS_QUEUED.equals(status)) {
-                progV.setText("Queued — waiting in line");
+                File partQ = it.partFile();
+                long bytesQ = partQ.exists() ? partQ.length() : 0;
+                if (bytesQ > 0 && it.size > 0) {
+                    progV.setText("Queued — " + DownloadService.fmtSize2(bytesQ) + " / "
+                            + DownloadService.fmtSize2(it.size)
+                            + String.format(Locale.US, "  (%.1f%%)", bytesQ * 100.0 / it.size));
+                    bar.setProgress((int) Math.min(1000, bytesQ * 1000 / it.size));
+                } else {
+                    progV.setText("Queued — waiting in line");
+                    bar.setProgress(0);
+                }
                 progV.setTextColor(accent);
-                bar.setProgress(0);
-                detailV.setText("Destination: "
+                detailV.setText("Waiting in queue  •  "
                         + StorageLabels.prettyPath(MainActivity.this, it.destDir));
             } else if (DownloadStore.STATUS_DONE.equals(status)) {
                 progV.setText("Complete  •  " + DownloadService.fmtSize2(it.size));
@@ -482,6 +491,7 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         int code = codes.get(which);
                         if (code == ACT_PAUSE) {
+                            DownloadService.pauseToQueue = false;
                             DownloadService.pauseRequested = true;
                         } else if (code == ACT_START) {
                             startOrResumeItem(item);
@@ -515,8 +525,9 @@ public class MainActivity extends Activity {
         DownloadStore.Item fresh = DownloadStore.find(this, item.id);
         if (fresh == null) return;
         if (running) {
-            // Pause whatever is running; the service then starts the next queued item
-            // (this one, because it now has top priority).
+            // Pause whatever is running and put it back in the queue; the service then
+            // starts the next queued item (this one, because it now has top priority).
+            DownloadService.pauseToQueue = true;
             DownloadService.pauseRequested = true;
             Toast.makeText(this, "Switching to " + fresh.name, Toast.LENGTH_SHORT).show();
         } else {
