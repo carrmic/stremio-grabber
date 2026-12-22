@@ -45,26 +45,8 @@ public class StremioServer {
         public int peers;
         public double speed; // bytes/sec
         public String url;
-        /** Subtitle files bundled in the same torrent, as "idx\tname". */
+        /** This video's subtitle files from the same torrent, as "idx\tname". */
         public List<String> subtitles = new ArrayList<String>();
-    }
-
-    private static final String[] VIDEO_EXTS = {
-            ".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm",
-            ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".ogm", ".3gp"
-    };
-
-    private static final String[] SUBTITLE_EXTS = {
-            ".srt", ".vtt", ".ass", ".ssa", ".sub", ".smi"
-    };
-
-    private static boolean isSubtitle(String name) {
-        if (name == null) return false;
-        String lower = name.toLowerCase();
-        for (String ext : SUBTITLE_EXTS) {
-            if (lower.endsWith(ext)) return true;
-        }
-        return false;
     }
 
     public static String urlEncodeSegment(String s) {
@@ -108,15 +90,6 @@ public class StremioServer {
 
     public static JSONObject fetchAllStats() throws Exception {
         return new JSONObject(httpGet(BASE + "/stats.json", 3000));
-    }
-
-    private static boolean isVideo(String name) {
-        if (name == null) return false;
-        String lower = name.toLowerCase();
-        for (String ext : VIDEO_EXTS) {
-            if (lower.endsWith(ext)) return true;
-        }
-        return false;
     }
 
     private static String extOf(String name) {
@@ -213,7 +186,7 @@ public class StremioServer {
 
         List<FileEntry> candidates = new ArrayList<FileEntry>();
         for (FileEntry fe : entries) {
-            if (isVideo(fe.name)) candidates.add(fe);
+            if (SubtitleMatcher.isVideo(fe.name)) candidates.add(fe);
         }
         if (candidates.isEmpty()) candidates.addAll(entries);
         Collections.sort(candidates, new Comparator<FileEntry>() {
@@ -302,9 +275,13 @@ public class StremioServer {
 
         chosen.url = BASE + "/" + bestHash + "/" + chosen.fileIdx + "/"
                 + urlEncodeSegment(chosen.fileName);
-        // Collect any subtitle files bundled in the same torrent (e.g. YTS .srt files).
+        // Collect the subtitle files that go with this video. A series pack carries
+        // subtitles for every episode, so only this episode's are kept.
+        List<String> allPaths = new ArrayList<String>();
+        for (FileEntry fe : entries) allPaths.add(fe.path);
         for (FileEntry fe : entries) {
-            if (isSubtitle(fe.name)) {
+            if (SubtitleMatcher.isSubtitle(fe.name)
+                    && SubtitleMatcher.belongsTo(fe.path, chosen.filePath, allPaths)) {
                 chosen.subtitles.add(fe.idx + "\t" + fe.name);
             }
         }

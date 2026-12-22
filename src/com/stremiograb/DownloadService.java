@@ -654,12 +654,14 @@ public class DownloadService extends Service {
         int saved = 0;
         int count = 0;
         for (String entry : subs) {
-            if (entry == null || ++count > 40) continue;
+            if (entry == null) continue;
             int tab = entry.indexOf('\t');
             if (tab <= 0) continue;
             String idx = entry.substring(0, tab);
             String rawName = entry.substring(tab + 1);
-            String subName = sanitizeName(rawName);
+            // Items queued by older versions list every subtitle in the torrent.
+            if (SubtitleMatcher.isOtherEpisode(rawName, videoName) || ++count > 40) continue;
+            String subName = SubtitleMatcher.savedName(sanitizeName(rawName), videoName);
             if (subName.equalsIgnoreCase(videoName)) continue;
             File target = new File(dir, subName);
             if (target.exists()) continue;

@@ -41,9 +41,10 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
   downloads (`.part`) resume with HTTP `Range` requests after a pause, app restart, or kill.
 - **Move partial on destination change** — picking a new folder for an existing download moves
   the `.part` file there (copy + delete across USB volumes) and continues from its bytes.
-- **Bundled subtitles** — subtitle files in the same torrent (`.srt`, `.vtt`, `.ass`, `.ssa`,
-  `.sub`, `.smi`) are fetched from Stremio's local server after the video completes and saved
-  next to it with their original names (so matching `.srt` files are auto-loaded by players).
+- **Bundled subtitles** — the video's own subtitle files in the same torrent (`.srt`, `.vtt`,
+  `.ass`, `.ssa`, `.sub`, `.smi`) are fetched after the video completes and saved next to it. In
+  a series pack only the matching episode's subtitles are taken. Files not already named after
+  the video get its name as a prefix, so players pair them up automatically.
 - **Destination picker** — friendly storage names and breadcrumbs such as `16GB PNY › Stremio`
   instead of `/storage/<uuid>` paths; folders are listed first, then the folder's files inline
   (dimmed, with sizes); the full breadcrumb is always visible; remembers the folder last
@@ -58,9 +59,14 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
 - **Open with chooser** — pressing OK on a file opens Grabber's own chooser:
   - **Stremio** is always listed first and plays the file in Stremio's built-in ExoPlayer (no
     plugin or add-on needed — see "How it works").
+    Subtitle files next to the video are passed along, so they show up in Stremio's own
+    subtitle menu.
   - Other apps registered for the file type (VLC, Gallery, X-plore, …) follow below and receive
     a read-only `content://` URI with a temporary read grant.
   - Nothing is ever saved as a default; the chooser is shown every time.
+- **Delete files** — hold OK on a file or folder in Browse files for Open / Delete, with a
+  confirmation (for a folder, it says how many files and how much data go with it).
+  Removing a completed download from the list also asks whether to delete its file.
 - **Home screen** — **Stream Grabber** and **Browse files** with a live download status line.
 - All screens are D-pad navigable and use a dark theme with Stremio-blue accents.
 
@@ -103,6 +109,9 @@ where `<token>` is `base64( zlib( {"url":"http://127.0.0.1:<port>/stream/<id>/<n
 URL-encoded — the same encoding stremio-core uses for its stream deep links. Stremio's internal
 ExoPlayer opens the URL directly. A foreground service keeps Grabber's process alive while
 Stremio streams and stops itself after 20 minutes without requests.
+
+Subtitles go in the same JSON as `"subtitles":[{"id":"…","lang":"eng","url":"…"}]`; Stremio shows
+the `id` as the name in its subtitle menu.
 
 Other players are opened with `ACTION_VIEW` against a read-only
 `content://com.stremiograb.files/...` URI (custom `ContentProvider`, `exported=false`,

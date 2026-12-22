@@ -19,6 +19,9 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -26,6 +29,7 @@ import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.zip.Deflater;
 
@@ -158,9 +162,12 @@ public class OpenWithActivity extends Activity {
             LocalStreamService.start(this, file);
 
             // Stremio's internal player deep link: stremio:///player/<token> where token is
-            // base64( zlib( "{\"url\":\"...\"}" ) ) (same encoding stremio-core produces).
-            String json = "{\"url\":\"" + url.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-            String token = Base64.encodeToString(zlibCompress(json.getBytes("UTF-8")),
+            // base64( zlib( stream JSON ) ) (same encoding stremio-core produces).
+            JSONObject stream = new JSONObject();
+            stream.put("url", url);
+            JSONArray subs = subtitlesJson();
+            if (subs.length() > 0) stream.put("subtitles", subs);
+            String token = Base64.encodeToString(zlibCompress(stream.toString().getBytes("UTF-8")),
                     Base64.NO_WRAP);
             String encoded = URLEncoder.encode(token, "UTF-8").replace("+", "%20");
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("stremio:///player/" + encoded));
@@ -174,6 +181,34 @@ public class OpenWithActivity extends Activity {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
             Toast.makeText(this, "Could not open in Stremio: " + msg, Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** The video's subtitle files on disk, in Stremio's stream "subtitles" format. */
+    private JSONArray subtitlesJson() throws Exception {
+        JSONArray out = new JSONArray();
+        List<File> sidecars = SubtitleMatcher.findSidecars(file);
+        Set<String> ids = new HashSet<String>();
+        for (int i = 0; i < sidecars.size() && i < 40; i++) {
+            File sub = sidecars.get(i);
+            String name = sub.getName();
+            String ext = name.substring(name.lastIndexOf('.')).toLowerCase(Locale.US);
+            String lang = SubtitleMatcher.languageOf(name, file.getName());
+            if (lang == null) lang = Locale.getDefault().getISO3Language();
+            // Stremio lists subtitles by id, and drops any that repeat one.
+            String id = SubtitleMatcher.shortLabel(name, file.getName());
+            if (!ids.add(id)) {
+                id = id + " " + (i + 1);
+                ids.add(id);
+            }
+            JSONObject o = new JSONObject();
+            o.put("id", id);
+            o.put("lang", lang);
+            // Stremio guesses the format from text anywhere in the URL, so keep the real
+            // file name (which could contain ".ass", as in "Some.Assembly") out of it.
+            o.put("url", LocalStreamServer.publish(sub, "subtitle" + ext));
+            out.put(o);
+        }
+        return out;
     }
 
     private static byte[] zlibCompress(byte[] data) throws IOException {

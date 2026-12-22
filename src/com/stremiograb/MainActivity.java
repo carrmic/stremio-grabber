@@ -519,14 +519,69 @@ public class MainActivity extends Activity {
                                 startActivity(i);
                             }
                         } else if (code == ACT_REMOVE) {
-                            DownloadStore.remove(MainActivity.this, item.id);
-                            DownloadService.kickQueueIfIdle(MainActivity.this);
-                            refreshDownloadsUi();
+                            confirmRemove(item);
                         }
                     }
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    /** Removes a completed download from the list, asking whether to delete its file too. */
+    private void confirmRemove(final DownloadStore.Item item) {
+        final File file = item.finalFile();
+        if (!file.isFile()) {
+            removeFromList(item); // already moved or deleted, or the drive is unplugged
+            return;
+        }
+        // Only subtitles named after this video go with it.
+        final List<File> doomed = new ArrayList<File>();
+        doomed.add(file);
+        for (File sub : SubtitleMatcher.findSidecars(file)) {
+            if (SubtitleMatcher.isNamedAfter(sub.getName(), file.getName())) doomed.add(sub);
+        }
+        int subs = doomed.size() - 1;
+        String msg = file.getName() + "\n"
+                + DownloadService.fmtSize2(file.length()) + "  •  "
+                + StorageLabels.prettyPath(this, item.destDir)
+                + "\n\nYes — delete the file" + (subs == 0 ? ""
+                        : subs == 1 ? " and its subtitle file" : " and its " + subs + " subtitle files")
+                + " for good, and remove it from the list."
+                + "\nNo — keep the file, just remove it from the list.";
+        // Android lays the buttons out as neutral, negative, positive: Yes, No, Cancel.
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Also delete the file from the drive?")
+                .setMessage(msg)
+                .setNeutralButton("Yes", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (!file.delete() && file.exists()) {
+                            Toast.makeText(MainActivity.this,
+                                    "Couldn't delete the file, so it's still in the list",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        for (File f : doomed) f.delete();
+                        removeFromList(item);
+                        Toast.makeText(MainActivity.this, "File deleted", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("No", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        removeFromList(item);
+                    }
+                })
+                .setPositiveButton("Cancel", null)
+                .show();
+        // Start on Cancel so an extra OK press can't delete anything.
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private void removeFromList(DownloadStore.Item item) {
+        DownloadStore.remove(this, item.id);
+        DownloadService.kickQueueIfIdle(this);
+        refreshDownloadsUi();
     }
 
     private void startOrResumeItem(DownloadStore.Item item) {

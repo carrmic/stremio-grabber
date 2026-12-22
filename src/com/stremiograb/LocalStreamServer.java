@@ -26,7 +26,7 @@ public final class LocalStreamServer {
             new LinkedHashMap<String, File>(16, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, File> eldest) {
-                    return size() > 24;
+                    return size() > 200; // a video plus all of its subtitles, several times over
                 }
             };
     private static final Random RANDOM = new Random();
@@ -41,6 +41,11 @@ public final class LocalStreamServer {
 
     /** Registers a file and returns an http://127.0.0.1 URL that streams it. */
     public static String publish(File file) throws IOException {
+        return publish(file, file.getName());
+    }
+
+    /** As above, with a different file name at the end of the URL. */
+    public static String publish(File file, String urlName) throws IOException {
         synchronized (LOCK) {
             if (serverSocket == null || serverSocket.isClosed()) {
                 ServerSocket ss = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
@@ -60,7 +65,7 @@ public final class LocalStreamServer {
             tok.append(Long.toHexString(RANDOM.nextLong() & Long.MAX_VALUE));
             String token = tok.toString();
             FILES.put(token, file);
-            String name = URLEncoder.encode(file.getName(), "UTF-8").replace("+", "%20");
+            String name = URLEncoder.encode(urlName, "UTF-8").replace("+", "%20");
             lastRequestAt = System.currentTimeMillis();
             return "http://127.0.0.1:" + port + "/stream/" + token + "/" + name;
         }

@@ -14,6 +14,8 @@ import android.os.Environment;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
+import android.system.Os;
+import android.system.OsConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -22,6 +24,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -95,7 +98,7 @@ public class FolderPickerActivity extends Activity {
         hintView.setText("Up/down to move · OK opens a folder · Right jumps to the buttons · Back closes · Go up with UP or the Up row");
         if (browseMode) {
             titleView.setText("Open a file");
-            hintView.setText("Up/down to move · OK opens a folder or plays the file · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
+            hintView.setText("OK opens a folder or file · Hold OK to delete · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
             btnNew.setVisibility(View.GONE);
             btnSelect.setVisibility(View.GONE);
         }
@@ -108,12 +111,21 @@ public class FolderPickerActivity extends Activity {
                 }
                 TextView tv = (TextView) convertView.findViewById(R.id.row_text);
                 tv.setText(getItem(position));
+                ImageView icon = (ImageView) convertView.findViewById(R.id.row_icon);
                 int colorRes = R.color.text_primary;
+                int iconRes = 0;
                 if (position >= 0 && position < rows.size()) {
-                    int t = rows.get(position).type;
-                    if (t == Row.FILE || t == Row.INFO) colorRes = R.color.text_muted;
+                    Row r = rows.get(position);
+                    // Files can only be opened when browsing; the folder picker dims them.
+                    if (r.type == Row.INFO || (r.type == Row.FILE && !browseMode)) {
+                        colorRes = R.color.text_muted;
+                    }
+                    iconRes = iconFor(r);
                 }
                 tv.setTextColor(getContext().getResources().getColor(colorRes));
+                icon.setImageResource(iconRes);
+                icon.setVisibility(iconRes == 0 ? View.GONE : View.VISIBLE);
+                icon.setAlpha(colorRes == R.color.text_muted ? 0.6f : 1f);
                 return convertView;
             }
         };
@@ -139,6 +151,23 @@ public class FolderPickerActivity extends Activity {
                 // In the download-folder picker, FILE rows are informational only.
             }
         });
+
+        if (browseMode) {
+            // Holding OK on a file or folder opens its options.
+            list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+                @Override
+                public boolean onItemLongClick(AdapterView<?> parent, View view, int position,
+                                               long id) {
+                    if (position < 0 || position >= rows.size()) return false;
+                    Row r = rows.get(position);
+                    if (r.dir == null) return false;
+                    if (r.type == Row.FILE) openFileMenu(r.dir);
+                    else if (r.type == Row.DIR) openFolderMenu(r.dir);
+                    else return false;
+                    return true;
+                }
+            });
+        }
 
         // D-pad shortcut: pressing RIGHT anywhere in the folder list jumps straight to the
         // action buttons at the bottom instead of walking down the whole list.
@@ -207,6 +236,22 @@ public class FolderPickerActivity extends Activity {
                 launchGrantSettings();
             }
         });
+    }
+
+    private int iconFor(Row r) {
+        switch (r.type) {
+            case Row.ROOT:
+                return canonical(r.dir).equals(canonical(Environment.getExternalStorageDirectory()))
+                        ? R.drawable.ic_type_storage : R.drawable.ic_type_usb;
+            case Row.UP:
+                return R.drawable.ic_type_up;
+            case Row.DIR:
+                return R.drawable.ic_type_folder;
+            case Row.FILE:
+                return FileIcons.iconFor(r.dir);
+            default:
+                return 0;
+        }
     }
 
     @Override
@@ -452,10 +497,10 @@ public class FolderPickerActivity extends Activity {
 
         if (!canonical(dir).equals(canonical(currentRoot))) {
             rows.add(new Row(Row.UP, dir.getParentFile()));
-            labels.add("⬆  Up a folder");
+            labels.add("Up a folder");
         } else {
             rows.add(new Row(Row.UP, null));
-            labels.add("⬆  Storage locations");
+            labels.add("Storage locations");
         }
 
         File[] fs = dir.listFiles();
@@ -483,14 +528,14 @@ public class FolderPickerActivity extends Activity {
         // Folders first...
         for (File d : dirs) {
             rows.add(new Row(Row.DIR, d));
-            labels.add("📁  " + d.getName());
+            labels.add(d.getName());
         }
         // ...then files, dimmed and informational only (with size; .part flagged).
         for (File f : files) {
             rows.add(new Row(Row.FILE, f));
             String extra = f.getName().toLowerCase().endsWith(".part")
                     ? "   •   partial download" : "";
-            labels.add("📄  " + f.getName() + "   —   "
+            labels.add(f.getName() + "   —   "
                     + DownloadService.fmtSize2(f.length()) + extra);
         }
         if (fs == null) {
@@ -542,6 +587,210 @@ public class FolderPickerActivity extends Activity {
         Intent i = new Intent(this, OpenWithActivity.class);
         i.putExtra(OpenWithActivity.EXTRA_FILE, file.getAbsolutePath());
         startActivity(i);
+    }
+
+    private void openFileMenu(final File file) {
+        new AlertDialog.Builder(this)
+                .setTitle(file.getName())
+                .setItems(new String[]{"Open with…", "Delete file…"},
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) openFile(file);
+                                else confirmDelete(file);
+                            }
+                        })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void confirmDelete(final File file) {
+        boolean partial = false;
+        for (DownloadStore.Item it : DownloadStore.load(this)) {
+            if (DownloadStore.STATUS_DONE.equals(it.status)
+                    || !canonical(it.partFile()).equals(canonical(file))) continue;
+            if (DownloadState.isRunning() && it.id.equals(DownloadState.activeItemId)) {
+                Toast.makeText(this, "This file is still downloading. Cancel it in Stream Grabber.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            partial = true;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Delete this file?")
+                .setMessage(file.getName() + "\n" + DownloadService.fmtSize2(file.length())
+                        + "  •  " + StorageLabels.prettyPath(this, file.getParent())
+                        + "\n\nIt will be deleted for good. This can't be undone."
+                        + (partial ? "\n\nIt's an unfinished download, so resuming it would start"
+                                + " over from the beginning." : ""))
+                .setNegativeButton("Delete", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        deleteFile(file);
+                    }
+                })
+                .setPositiveButton("Cancel", null)
+                .show();
+        // Start on Cancel so an extra OK press can't delete anything.
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private void deleteFile(File file) {
+        boolean gone = file.delete() || !file.exists();
+        Toast.makeText(this, gone ? "File deleted" : "Couldn't delete the file",
+                Toast.LENGTH_SHORT).show();
+        if (gone) reloadInPlace();
+    }
+
+    /** Re-reads the current folder, staying at the same place in the list. */
+    private void reloadInPlace() {
+        if (currentDir == null) return;
+        int position = list.getSelectedItemPosition();
+        enterDir(currentDir);
+        if (position > 0) list.setSelection(Math.min(position, rows.size() - 1));
+    }
+
+    private void openFolderMenu(final File dir) {
+        new AlertDialog.Builder(this)
+                .setTitle(dir.getName())
+                .setItems(new String[]{"Open", "Delete folder…"},
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                if (which == 0) enterDir(dir);
+                                else prepareFolderDelete(dir);
+                            }
+                        })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** Checks the folder can go, then counts its contents for the confirmation. */
+    private void prepareFolderDelete(final File dir) {
+        if (canonical(dir).equals(canonical(new File(
+                Environment.getExternalStorageDirectory(), "Android")))) {
+            Toast.makeText(this, "Android and your apps keep their data here, so it can't be deleted",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean partial = false;
+        String inside = canonical(dir) + File.separator;
+        for (DownloadStore.Item it : DownloadStore.load(this)) {
+            if (DownloadStore.STATUS_DONE.equals(it.status)
+                    || !canonical(it.partFile()).startsWith(inside)) continue;
+            if (DownloadState.isRunning() && it.id.equals(DownloadState.activeItemId)) {
+                Toast.makeText(this, "A download is saving into this folder. Cancel it in Stream"
+                        + " Grabber first.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            partial |= it.partFile().exists();
+        }
+        final boolean hasPartial = partial;
+        final AlertDialog busy = showBusy("Checking what's in the folder…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final long[] totals = new long[3]; // files, folders, bytes
+                countContents(dir, totals);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        busy.dismiss();
+                        confirmFolderDelete(dir, totals, hasPartial);
+                    }
+                });
+            }
+        }, "folder-count").start();
+    }
+
+    private void confirmFolderDelete(final File dir, long[] totals, boolean hasPartial) {
+        String contents;
+        if (totals[0] == 0 && totals[1] == 0) {
+            contents = "The folder is empty.";
+        } else {
+            contents = "Everything inside goes with it: " + plural(totals[0], "file")
+                    + (totals[1] > 0 ? " and " + plural(totals[1], "folder") : "")
+                    + ", " + DownloadService.fmtSize2(totals[2]) + " in all.";
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Delete this folder?")
+                .setMessage(StorageLabels.prettyPath(this, dir.getAbsolutePath())
+                        + "\n\n" + contents
+                        + "\n\nIt will be deleted for good. This can't be undone."
+                        + (hasPartial ? "\n\nIt holds an unfinished download, so resuming that"
+                                + " would start over from the beginning." : ""))
+                .setNegativeButton("Delete", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        deleteFolder(dir);
+                    }
+                })
+                .setPositiveButton("Cancel", null)
+                .show();
+        // Start on Cancel so an extra OK press can't delete anything.
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private void deleteFolder(final File dir) {
+        final AlertDialog busy = showBusy("Deleting " + dir.getName() + "…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean gone = deleteTree(dir);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        busy.dismiss();
+                        Toast.makeText(FolderPickerActivity.this, gone ? "Folder deleted"
+                                : "Some of the folder couldn't be deleted", Toast.LENGTH_LONG).show();
+                        reloadInPlace();
+                    }
+                });
+            }
+        }, "folder-delete").start();
+    }
+
+    private AlertDialog showBusy(String message) {
+        return new AlertDialog.Builder(this).setMessage(message).setCancelable(false).show();
+    }
+
+    private static String plural(long n, String noun) {
+        return n + " " + noun + (n == 1 ? "" : "s");
+    }
+
+    /** True for a link to somewhere else: remove the link, never what it points to. */
+    private static boolean isLink(File f) {
+        try {
+            return OsConstants.S_ISLNK(Os.lstat(f.getPath()).st_mode);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static void countContents(File dir, long[] totals) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File f : kids) {
+            if (f.isDirectory() && !isLink(f)) {
+                totals[1]++;
+                countContents(f, totals);
+            } else {
+                totals[0]++;
+                totals[2] += f.length();
+            }
+        }
+    }
+
+    private static boolean deleteTree(File f) {
+        if (f.isDirectory() && !isLink(f)) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) deleteTree(k);
+            }
+        }
+        return f.delete() || !f.exists();
     }
 
     private void selectCurrent() {
