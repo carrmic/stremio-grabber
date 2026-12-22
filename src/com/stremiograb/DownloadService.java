@@ -135,6 +135,22 @@ public class DownloadService extends Service {
         return String.format(Locale.US, "%.2f %s", v, u[i]);
     }
 
+    /**
+     * Estimated time remaining from remaining bytes and the current speed.
+     * Returns null when the speed is unknown/zero (stalled).
+     */
+    public static String fmtEta(long remainingBytes, double speedBps) {
+        if (remainingBytes <= 0) return "0s";
+        if (speedBps <= 0) return null;
+        long secs = (long) Math.ceil(remainingBytes / speedBps);
+        if (secs < 60) return secs + "s";
+        if (secs < 3600) return String.format(Locale.US, "%dm %02ds", secs / 60, secs % 60);
+        if (secs <= 99L * 3600 + 3599) {
+            return String.format(Locale.US, "%dh %02dm", secs / 3600, (secs % 3600) / 60);
+        }
+        return ">99h";
+    }
+
     public static String fmtSize(long b) {
         if (b <= 0) return "0 B";
         if (b < 1024) return b + " B";
@@ -178,8 +194,10 @@ public class DownloadService extends Service {
         if (nm == null) return;
         String pct = total > 0 ? String.format(Locale.US, "%.1f%%",
                 Math.min(100.0, downloaded * 100.0 / total)) : "";
+        String eta = total > 0 ? fmtEta(total - downloaded, speed) : null;
         String text = fmtSize2(downloaded) + (total > 0 ? " / " + fmtSize2(total) : "")
-                + "  " + pct + "  " + fmtSize2((long) speed) + "/s";
+                + "  " + pct + "  " + fmtSize2((long) speed) + "/s"
+                + (total > 0 ? "  ETA " + (eta != null ? eta : "--") : "");
         Notification.Builder b = builder()
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("Downloading " + name)

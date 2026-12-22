@@ -389,17 +389,27 @@ public class MainActivity extends Activity {
                 long total = DownloadState.total > 0 ? DownloadState.total : it.size;
                 long bytes = DownloadState.bytes;
                 StringBuilder sb = new StringBuilder();
+                double speed = DownloadState.speed;
                 if (DownloadState.moving) {
                     sb.append("Moving partial file…  ").append(DownloadService.fmtSize2(bytes));
                     if (total > 0) sb.append(" / ").append(DownloadService.fmtSize2(total));
+                    sb.append("   •   ").append(DownloadService.fmtSize2((long) speed)).append("/s");
+                    if (total > 0 && speed > 0) {
+                        String eta = DownloadService.fmtEta(total - bytes, speed);
+                        if (eta != null) sb.append("   •   ETA ").append(eta);
+                    }
                 } else {
                     sb.append(DownloadService.fmtSize2(bytes));
                     if (total > 0) {
                         sb.append("  /  ").append(DownloadService.fmtSize2(total));
                         sb.append(String.format(Locale.US, "  (%.1f%%)", bytes * 100.0 / total));
                     }
-                    sb.append("   •   ").append(DownloadService.fmtSize2((long) DownloadState.speed))
+                    sb.append("   •   ").append(DownloadService.fmtSize2((long) speed))
                             .append("/s");
+                    if (total > 0) {
+                        String eta = DownloadService.fmtEta(total - bytes, speed);
+                        sb.append("   •   ETA ").append(eta != null ? eta : "--");
+                    }
                 }
                 progV.setText(sb.toString());
                 progV.setTextColor(good);

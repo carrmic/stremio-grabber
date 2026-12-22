@@ -99,6 +99,11 @@ public class HomeActivity extends Activity {
                         DownloadState.bytes * 100.0 / DownloadState.total));
             }
             sb.append("  •  ").append(DownloadService.fmtSize2((long) DownloadState.speed)).append("/s");
+            if (DownloadState.total > 0) {
+                String eta = DownloadService.fmtEta(DownloadState.total - DownloadState.bytes,
+                        DownloadState.speed);
+                sb.append("  •  ETA ").append(eta != null ? eta : "--");
+            }
             sb.append("  •  running in background");
             int waiting = queuedCount();
             if (waiting > 0) sb.append("  •  ").append(waiting).append(" queued");
