@@ -126,10 +126,12 @@ public class DownloadService extends Service {
         double v = b;
         String[] u = {"KB", "MB", "GB", "TB"};
         int i = -1;
+        // Roll over to the next unit at 1000 (not 1024) so values in the gigabyte range
+        // read as GB rather than something like "1000.32 MB".
         do {
             v /= 1024.0;
             i++;
-        } while (v >= 1024 && i < u.length - 1);
+        } while (v >= 1000 && i < u.length - 1);
         return String.format(Locale.US, "%.2f %s", v, u[i]);
     }
 
@@ -142,7 +144,7 @@ public class DownloadService extends Service {
         do {
             v /= 1024.0;
             i++;
-        } while (v >= 1024 && i < u.length - 1);
+        } while (v >= 1000 && i < u.length - 1);
         return v >= 100 ? String.format(Locale.US, "%.0f %s", v, u[i])
                 : String.format(Locale.US, "%.1f %s", v, u[i]);
     }
