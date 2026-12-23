@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     private static final int ACT_PLAY = 5;
     private static final int ACT_QUEUE = 6;
     private static final int ACT_SUBTITLES = 7;
+    private static final int ACT_DELAY = 8;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -524,6 +525,8 @@ public class MainActivity extends Activity {
             if (SubtitleMatcher.isVideo(item.safeName())) {
                 actions.add("Get subtitles…");
                 codes.add(ACT_SUBTITLES);
+                actions.add("Add subtitle delay…");
+                codes.add(ACT_DELAY);
             }
             actions.add("Remove from list");
             codes.add(ACT_REMOVE);
@@ -555,6 +558,8 @@ public class MainActivity extends Activity {
                             }
                         } else if (code == ACT_SUBTITLES) {
                             getSubtitles(item);
+                        } else if (code == ACT_DELAY) {
+                            addDelay(item);
                         } else if (code == ACT_REMOVE) {
                             confirmRemove(item);
                         }
@@ -575,6 +580,21 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 DownloadStore.noteIfDone(MainActivity.this, item.id, "English subtitles added");
+                refreshDownloadsUi();
+            }
+        });
+    }
+
+    private void addDelay(final DownloadStore.Item item) {
+        final File f = item.finalFile();
+        if (!f.isFile()) {
+            Toast.makeText(this, "File not found — it may have been moved or deleted",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        SubtitleDelayDialog.open(this, f, new Runnable() {
+            @Override
+            public void run() {
                 refreshDownloadsUi();
             }
         });

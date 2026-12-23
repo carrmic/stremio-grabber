@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Stremio Grabber</string>
+    <string name="delay_helper_summary">Remembers the subtitle delay you set in Stremio</string>
+    <string name="delay_helper_about">When you set a subtitle delay in Stremio, Grabber remembers it for that video and builds it into the subtitles it downloads. To do this, a small helper runs in the background and reads Stremio\'s screen. It doesn\'t look at any other app.</string>
+    <string name="delay_helper_where">Device Preferences › Accessibility › Stremio Grabber</string>
 </resources>

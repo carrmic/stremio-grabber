@@ -1,7 +1,10 @@
 package com.stremiograb;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,7 +20,10 @@ import java.util.Locale;
  * line for the active/paused downloads. Downloads keep running in the background.
  */
 public class HomeActivity extends Activity {
+    private static final String KEY_ASKED = "auto_delay_asked";
+
     private Button btnStart, btnBrowse;
+    private View btnOptions;
     private TextView statusText;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
@@ -33,7 +39,7 @@ public class HomeActivity extends Activity {
 
     private boolean isHomeButtonFocused() {
         View cf = getCurrentFocus();
-        return cf == btnStart || cf == btnBrowse;
+        return cf == btnStart || cf == btnBrowse || cf == btnOptions;
     }
 
     @Override
@@ -43,12 +49,19 @@ public class HomeActivity extends Activity {
         showVersion(this);
         btnStart = (Button) findViewById(R.id.btn_start_grabber);
         btnBrowse = (Button) findViewById(R.id.btn_browse_files);
+        btnOptions = findViewById(R.id.btn_options);
         statusText = (TextView) findViewById(R.id.home_status);
 
         btnStart.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(HomeActivity.this, MainActivity.class));
+            }
+        });
+        btnOptions.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, OptionsActivity.class));
             }
         });
         btnBrowse.setOnClickListener(new View.OnClickListener() {
@@ -59,6 +72,28 @@ public class HomeActivity extends Activity {
                 startActivity(i);
             }
         });
+    }
+
+    /** The delay helper is on by default, but Android needs the user to allow it. Asks once. */
+    private void askAboutDelayHelper() {
+        final SharedPreferences p = getSharedPreferences("options", MODE_PRIVATE);
+        if (p.getBoolean(KEY_ASKED, false) || !DelayHelper.isWanted(this)
+                || DelayHelper.isAllowed(this)) return;
+        p.edit().putBoolean(KEY_ASKED, true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("Automatic subtitle delay")
+                .setMessage(getString(R.string.delay_helper_about)
+                        + "\n\nAndroid needs you to allow this once, in its settings:\n"
+                        + getString(R.string.delay_helper_where)
+                        + "\n\nYou can change it later with the gear.")
+                .setPositiveButton("Open settings", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        OptionsActivity.openAndroidSettings(HomeActivity.this);
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
     /** Fills in the small version number next to the app's name. */
@@ -76,6 +111,7 @@ public class HomeActivity extends Activity {
         DownloadService.kickQueue(this); // carry on with anything that was interrupted
         handler.removeCallbacks(ticker);
         handler.post(ticker);
+        askAboutDelayHelper();
     }
 
     @Override

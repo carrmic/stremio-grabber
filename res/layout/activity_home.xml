@@ -17,7 +17,7 @@
         android:paddingBottom="24dp">
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
 
@@ -49,6 +49,22 @@
                 android:layout_marginStart="10dp"
                 android:textColor="@color/text_muted"
                 android:textSize="15sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btn_options"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="@drawable/btn_bg"
+                android:contentDescription="Options"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/btn_start_grabber"
+                android:src="@drawable/ic_gear" />
         </LinearLayout>
 
         <TextView
@@ -66,6 +82,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="34dp"
             android:layout_marginEnd="0dp"
+            android:nextFocusUp="@id/btn_options"
+            android:nextFocusRight="@id/btn_options"
             android:minHeight="66dp"
             android:minWidth="430dp"
             android:textSize="22sp"

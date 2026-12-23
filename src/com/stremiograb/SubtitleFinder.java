@@ -1,5 +1,7 @@
 package com.stremiograb;
 
+import android.content.Context;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -243,7 +245,7 @@ final class SubtitleFinder {
      * Adds English subtitles to a finished video that has none, using the same file Stremio
      * would. Returns a short note for the downloads list, or "" if there was nothing to do.
      */
-    static String addIfMissing(File video) {
+    static String addIfMissing(Context ctx, File video) {
         if (!SubtitleMatcher.isVideo(video.getName())) return "";
         adoptLegacyName(video);
         for (File f : SubtitleMatcher.findSidecars(video)) {
@@ -259,7 +261,10 @@ final class SubtitleFinder {
             List<Subtitle> subs = find(title, v, video);
             if (subs.isEmpty()) return "No English subtitles found";
             save(subs.get(0), video);
-            return "English subtitles added";
+            SubtitleDelay.noteDownloaded(ctx, video, true);
+            Long delay = SubtitleDelay.applyFromStremio(ctx, video);
+            return "English subtitles added" + (delay == null || delay == 0 ? ""
+                    : ", delay " + SubtitleDelay.label(delay));
         } catch (Exception e) {
             return "Couldn't get subtitles";
         }

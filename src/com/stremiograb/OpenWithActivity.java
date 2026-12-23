@@ -41,6 +41,7 @@ import java.util.zip.Deflater;
 public class OpenWithActivity extends Activity {
     public static final String EXTRA_FILE = "file";
     private static final String STREMIO_PKG = "com.stremio.one";
+    private static final String VLC_PKG = "org.videolan.vlc";
 
     private File file;
     private ListView list;
@@ -235,12 +236,40 @@ public class OpenWithActivity extends Activity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             i.setClipData(ClipData.newRawUri("", uri));
             i.setComponent(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+            if (SubtitleMatcher.isVideo(file.getName())) {
+                addSubtitles(i, ri.activityInfo.packageName);
+            }
             grantUriPermission(ri.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(i);
             finish();
         } catch (Exception e) {
             Toast.makeText(this, "Could not open with that app", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /**
+     * Players get the video alone, so they can't look for subtitles beside it. Android has no
+     * standard way to pass them: VLC has its own, and MX Player's is shared by Just Player, mpv
+     * and others. Players that know neither ignore this.
+     */
+    private void addSubtitles(Intent i, String pkg) {
+        List<File> files = SubtitleMatcher.findSidecars(file);
+        if (files.isEmpty()) return;
+        if (VLC_PKG.equals(pkg)) {
+            i.putExtra("subtitles_location", files.get(0).getPath());
+            return;
+        }
+        int n = Math.min(files.size(), 40);
+        Uri[] uris = new Uri[n];
+        String[] names = new String[n];
+        for (int k = 0; k < n; k++) {
+            uris[k] = LocalFileProvider.uriFor(files.get(k));
+            names[k] = SubtitleMatcher.shortLabel(files.get(k).getName(), file.getName());
+            grantUriPermission(pkg, uris[k], Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        i.putExtra("subs", uris);
+        i.putExtra("subs.name", names);
+        i.putExtra("subs.enable", new Uri[]{uris[0]}); // the one to show from the start
     }
 
     private class ItemAdapter extends BaseAdapter {

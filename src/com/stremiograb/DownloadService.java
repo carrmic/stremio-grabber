@@ -662,7 +662,7 @@ public class DownloadService extends Service {
                     // The movie is finished either way; missing subtitles are a bonus.
                     DownloadState.subtitlesFor = itemId;
                     DownloadStore.noteIfDone(DownloadService.this, itemId,
-                            SubtitleFinder.addIfMissing(finalFile));
+                            SubtitleFinder.addIfMissing(DownloadService.this, finalFile));
                 } catch (PauseException ce) {
                     // Switching to another download puts this one back in the queue, so it
                     // carries on by itself later. Only a Pause from the user leaves it paused.

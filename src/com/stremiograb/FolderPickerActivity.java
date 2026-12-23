@@ -633,8 +633,10 @@ public class FolderPickerActivity extends Activity {
 
     private void openFileMenu(final File file) {
         final boolean video = SubtitleMatcher.isVideo(file.getName());
-        String[] actions = video
-                ? new String[]{"Open with…", "Get subtitles…", "Delete file…"}
+        final boolean subtitle = SubtitleDelay.canAdjust(file.getName());
+        final String[] actions = video
+                ? new String[]{"Open with…", "Get subtitles…", "Add subtitle delay…", "Delete file…"}
+                : subtitle ? new String[]{"Open with…", "Add subtitle delay…", "Delete file…"}
                 : new String[]{"Open with…", "Delete file…"};
         new AlertDialog.Builder(this)
                 .setTitle(file.getName())
@@ -643,6 +645,7 @@ public class FolderPickerActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) openFile(file);
                         else if (video && which == 1) getSubtitles(file);
+                        else if (which < actions.length - 1) addDelay(file);
                         else confirmDelete(file);
                     }
                 })
@@ -662,6 +665,15 @@ public class FolderPickerActivity extends Activity {
                     }
                 }
                 reloadInPlace(); // show the new subtitle file
+            }
+        });
+    }
+
+    private void addDelay(File file) {
+        SubtitleDelayDialog.open(this, file, new Runnable() {
+            @Override
+            public void run() {
+                reloadInPlace();
             }
         });
     }

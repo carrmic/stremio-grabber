@@ -117,25 +117,30 @@ final class SubtitlePicker {
                 .setItems(names, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        save(subs.get(which));
+                        save(subs.get(which), which == 0);
                     }
                 })
                 .show();
     }
 
-    private void save(final SubtitleFinder.Subtitle s) {
-        run("Saving subtitles…", new Step<Void>() {
+    private void save(final SubtitleFinder.Subtitle s, final boolean usual) {
+        run("Saving subtitles…", new Step<Long>() {
             @Override
-            public Void work() throws IOException {
+            public Long work() throws IOException {
                 SubtitleFinder.save(s, video);
-                return null;
+                SubtitleDelay.noteDownloaded(activity, video, usual);
+                return SubtitleDelay.applyFromStremio(activity, video);
             }
 
             @Override
-            public void done(Void nothing) {
+            public void done(Long delay) {
                 onSaved.run();
-                Toast.makeText(activity, "Subtitles saved. If the timing is off, choose Get "
-                        + "subtitles again and try another one.", Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, delay != null && delay != 0
+                        ? "Subtitles saved with the delay you set in Stremio, "
+                                + SubtitleDelay.label(delay)
+                        : "Subtitles saved. If the timing is off, choose Add subtitle delay, or "
+                                + "Get subtitles again to try another one.",
+                        Toast.LENGTH_LONG).show();
             }
         });
     }

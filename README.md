@@ -54,6 +54,14 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
   automatically. That is the one Stremio plays by default. If the title isn't certain, nothing is
   added. **Get subtitles…**, on a finished download or by holding OK on any video in Browse files,
   lists them all to pick from. This sends the title, file name, size and OpenSubtitles hash to those two services.
+- **Subtitle delay** — **Add subtitle delay…**, on a finished download or by holding OK on a video or
+  `.srt`/`.vtt` file in Browse files, builds a delay into the subtitle file so every player shows it
+  in sync. The original timing is kept in the app, so the delay can be changed or removed later.
+- **Automatic subtitle delay** — a small helper notes the delay you set in Stremio's Subtitles menu
+  and builds it into the subtitles Grabber downloads for that video. It is an accessibility service
+  limited to Stremio, runs in its own process, and has to be allowed once in Android's Accessibility
+  settings. Turn it on or off with the gear on the home screen. A delay you set by hand in Grabber
+  is never overridden.
 - **Bundled subtitles** — the video's own subtitle files in the same torrent (`.srt`, `.vtt`,
   `.ass`, `.ssa`, `.sub`, `.smi`) are fetched after the video completes and saved next to it. In
   a series pack only the matching episode's subtitles are taken. Files not already named after
@@ -75,7 +83,9 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
     Subtitle files next to the video are passed along, so they show up in Stremio's own
     subtitle menu.
   - Other apps registered for the file type (VLC, Gallery, X-plore, …) follow below and receive
-    a read-only `content://` URI with a temporary read grant.
+    a read-only `content://` URI with a temporary read grant. They can't see the
+    video's folder, so its subtitle files are passed along too: VLC's own way for VLC, and MX
+    Player's (`subs`), which Just Player and mpv also use, for the rest.
   - Nothing is ever saved as a default; the chooser is shown every time.
 - **Delete files** — hold OK on a file or folder in Browse files and choose Delete, with a
   confirmation (for a folder, it says how many files and how much data go with it).
@@ -149,6 +159,13 @@ src/com/stremiograb/
   DownloadState.java         in-process live download state
   SubtitleFinder.java        title lookup and OpenSubtitles search/download
   SubtitlePicker.java        "Get subtitles" dialogs
+  SubtitleDelay.java         builds a delay into a subtitle file, keeping the original
+  SubtitleDelayDialog.java   "Add subtitle delay" dialog
+  DelayHelper.java           accessibility service that notes the delay set in Stremio
+  DelayReceiver.java         applies a newly noted delay to finished downloads
+  StremioDelays.java         the noted delays, by video name and size
+  StreamMatch.java           works out which open stream is on screen
+  OptionsActivity.java       options screen (gear)
   VideoTitle.java            title, year and episode from a file name
   VideoTracks.java           checks for subtitles inside a video
   DriveSpace.java            free space and FAT32 file-size checks
