@@ -40,6 +40,14 @@
                 android:textStyle="bold"
                 android:fontFamily="sans-serif-medium"
                 android:letterSpacing="0.02" />
+
+            <TextView
+                android:id="@+id/app_version"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:textColor="@color/text_muted"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
@@ -171,7 +179,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Select a download and press OK for Pause, Resume, or Cancel. One runs at a time; choosing Start now on another item moves the current one back into the queue so it resumes afterwards."
+        android:text="Press OK on a download to pause, resume, queue, or cancel it. One runs at a time, and the rest wait in the queue."
         android:textColor="@color/text_muted"
         android:textSize="11sp"
         android:maxLines="2" />

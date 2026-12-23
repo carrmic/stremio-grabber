@@ -40,6 +40,10 @@ public final class DownloadStore {
         public String status = STATUS_QUEUED;
         public String note = "";
         public long addedAt = 0;
+        /** Partial file in another folder, still to be moved to destDir. */
+        public String moveFrom = "";
+        /** Replace an existing finished file (applies once, when the download starts). */
+        public boolean overwrite = false;
 
         public String safeName() {
             return DownloadService.sanitizeName(name);
@@ -51,6 +55,21 @@ public final class DownloadStore {
 
         public File finalFile() {
             return new File(destDir, safeName());
+        }
+
+        /** The unfinished file, wherever it currently is. */
+        public File savedPart() {
+            File part = partFile();
+            if (!part.isFile() && !moveFrom.isEmpty()) {
+                File old = new File(moveFrom);
+                if (old.isFile()) return old;
+            }
+            return part;
+        }
+
+        /** Bytes downloaded so far. */
+        public long savedBytes() {
+            return savedPart().length();
         }
 
         public String[] subsArray() {
@@ -70,6 +89,8 @@ public final class DownloadStore {
             o.put("status", status);
             o.put("note", note == null ? "" : note);
             o.put("addedAt", addedAt);
+            o.put("moveFrom", moveFrom);
+            o.put("overwrite", overwrite);
             return o;
         }
 
@@ -85,6 +106,8 @@ public final class DownloadStore {
             it.status = o.optString("status", STATUS_PAUSED);
             it.note = o.optString("note", "");
             it.addedAt = o.optLong("addedAt", 0);
+            it.moveFrom = o.optString("moveFrom", "");
+            it.overwrite = o.optBoolean("overwrite", false);
             return it;
         }
     }
@@ -144,16 +167,34 @@ public final class DownloadStore {
         }
     }
 
-    public static synchronized void updateDest(Context ctx, String id, String destDir) {
-        if (id == null) return;
+    /** Clears the one-time move and overwrite steps once they are finished. */
+    public static synchronized void clearPrep(Context ctx, String id) {
         List<Item> items = load(ctx);
         for (Item it : items) {
-            if (id.equals(it.id)) {
-                it.destDir = destDir;
+            if (it.id.equals(id)) {
+                it.moveFrom = "";
+                it.overwrite = false;
                 save(ctx, items);
                 return;
             }
         }
+    }
+
+    /**
+     * Puts a download that was cut off (Android closed the app) back in the queue. It keeps
+     * its place in line, ahead of anything added after it. Only call this when nothing is
+     * downloading.
+     */
+    public static synchronized void requeueInterrupted(Context ctx) {
+        List<Item> items = load(ctx);
+        boolean changed = false;
+        for (Item it : items) {
+            if (STATUS_DOWNLOADING.equals(it.status)) {
+                it.status = STATUS_QUEUED;
+                changed = true;
+            }
+        }
+        if (changed) save(ctx, items);
     }
 
     /**
@@ -183,10 +224,10 @@ public final class DownloadStore {
         }
     }
 
-    /** Updates an existing item's file/folder fields (and optionally queues it). */
-    public static synchronized void updateFields(Context ctx, String id, String destDir,
+    /** Updates an existing item's file and folder, and puts it at the end of the queue. */
+    public static synchronized void requeueWith(Context ctx, String id, String destDir,
                                                 String name, long size, String subs,
-                                                boolean setQueued, boolean priority) {
+                                                String moveFrom, boolean overwrite) {
         if (id == null) return;
         List<Item> items = load(ctx);
         for (Item it : items) {
@@ -195,11 +236,11 @@ public final class DownloadStore {
                 it.name = name;
                 it.size = size;
                 it.subs = subs == null ? "" : subs;
+                it.moveFrom = moveFrom == null ? "" : moveFrom;
+                it.overwrite = overwrite;
                 it.note = "";
-                if (setQueued) {
-                    it.status = STATUS_QUEUED;
-                    it.addedAt = priority ? 0 : System.currentTimeMillis();
-                }
+                it.status = STATUS_QUEUED;
+                it.addedAt = System.currentTimeMillis();
                 save(ctx, items);
                 return;
             }

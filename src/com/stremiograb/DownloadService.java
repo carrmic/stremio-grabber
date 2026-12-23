@@ -9,7 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.text.TextUtils;
 
@@ -17,6 +19,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.List;
@@ -27,36 +31,58 @@ import java.util.Locale;
  * from Stremio's local streaming server (http://127.0.0.1:11470/<infoHash>/<idx>/<name>).
  * Supports resume (HTTP Range), pause, cancel, moving a partial file to a new folder,
  * bundled subtitles, and a persisted queue of "queued" items.
+ *
+ * The service alone decides what runs next: screens change the list and then call
+ * {@link #kickQueue}. A download only becomes "paused" when the user pauses it; anything
+ * else that interrupts it (switching, Android closing the app) puts it back in the queue.
  */
 public class DownloadService extends Service {
-    public static final String ACTION_START = "com.stremiograb.action.START";
-    public static final String EXTRA_HASH = "hash";
-    public static final String EXTRA_IDX = "idx";
-    public static final String EXTRA_NAME = "name";
-    public static final String EXTRA_SIZE = "size";
-    public static final String EXTRA_DEST_DIR = "destDir";
-    public static final String EXTRA_OVERWRITE = "overwrite";
-    public static final String EXTRA_MOVE_FROM = "moveFrom";
-    public static final String EXTRA_SUBS = "subs";
-    public static final String EXTRA_ITEM_ID = "itemId";
-
     private static final String CHANNEL_ID = "downloads";
     private static final int NOTIF_ONGOING = 1;
     private static final int NOTIF_DONE = 2;
     private static final int NOTIF_ERROR = 3;
 
-    public static volatile boolean pauseRequested = false;
-    public static volatile boolean cancelRequested = false;
-    /** When true, a pause puts the current item back into the queue (used when switching downloads). */
-    public static volatile boolean pauseToQueue = false;
+    /** How often a running download checks that its data is really reaching the drive. */
+    private static final long DRIVE_CHECK_MS = 5000;
 
-    private Thread worker;
+    private static final int STOP_PAUSE = 1;
+    private static final int STOP_REQUEUE = 2;
+    private static final int STOP_CANCEL = 3;
+
+    /** A request to stop one particular download, so it can never hit the next one instead. */
+    private static final class StopRequest {
+        final String itemId;
+        final int kind;
+
+        StopRequest(String itemId, int kind) {
+            this.itemId = itemId;
+            this.kind = kind;
+        }
+    }
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile StopRequest stopRequest;
+    // Both are only touched on the main thread.
+    private static Thread worker;
+    private static DownloadService instance;
+
+    private int lastStartId;
     private PowerManager.WakeLock wakeLock;
     private NotificationManager nm;
 
     private static class PauseException extends Exception {
-        PauseException() {
+        final boolean requeue;
+
+        PauseException(boolean requeue) {
             super("paused");
+            this.requeue = requeue;
+        }
+    }
+
+    /** The drive, rather than the stream, failed: retrying won't help. */
+    private static class DriveException extends Exception {
+        DriveException(String message) {
+            super(message);
         }
     }
 
@@ -66,9 +92,30 @@ public class DownloadService extends Service {
         }
     }
 
-    private static void checkAbort() throws PauseException, CancelException {
-        if (cancelRequested) throw new CancelException();
-        if (pauseRequested) throw new PauseException();
+    private static void checkStop(String itemId) throws PauseException, CancelException {
+        StopRequest s = stopRequest;
+        if (s == null || !s.itemId.equals(itemId)) return;
+        if (s.kind == STOP_CANCEL) throw new CancelException();
+        throw new PauseException(s.kind == STOP_REQUEUE);
+    }
+
+    /** Pauses a running download until the user resumes it. */
+    public static void pause(String itemId) {
+        stopRequest = new StopRequest(itemId, STOP_PAUSE);
+    }
+
+    /** Stops a running download, putting it back in the queue. */
+    public static void backToQueue(String itemId) {
+        stopRequest = new StopRequest(itemId, STOP_REQUEUE);
+    }
+
+    /** Stops a running download, deletes its partial file and removes it from the list. */
+    public static void cancel(String itemId) {
+        stopRequest = new StopRequest(itemId, STOP_CANCEL);
+    }
+
+    public static boolean isActive(String itemId) {
+        return DownloadState.isRunning() && itemId.equals(DownloadState.activeItemId);
     }
 
     public static String sanitizeName(String name) {
@@ -81,31 +128,19 @@ public class DownloadService extends Service {
         return s;
     }
 
-    /** Starts (or resumes) a specific item from the My Downloads list. */
-    public static void startItem(Context ctx, DownloadStore.Item item, String moveFromPath,
-                                 boolean overwrite) {
-        if (item == null) return;
+    /** Starts the next queued download, unless one is already running. */
+    public static void kickQueue(Context ctx) {
+        if (DownloadState.isRunning()) return;
+        boolean waiting = false;
+        for (DownloadStore.Item it : DownloadStore.load(ctx)) {
+            // "Downloading" with nothing running means Android closed the app partway through.
+            waiting |= DownloadStore.STATUS_QUEUED.equals(it.status)
+                    || DownloadStore.STATUS_DOWNLOADING.equals(it.status);
+        }
+        if (!waiting) return;
         Intent i = new Intent(ctx, DownloadService.class);
-        i.setAction(ACTION_START);
-        i.putExtra(EXTRA_ITEM_ID, item.id);
-        i.putExtra(EXTRA_HASH, item.hash);
-        i.putExtra(EXTRA_IDX, item.idx);
-        i.putExtra(EXTRA_NAME, item.name);
-        i.putExtra(EXTRA_SIZE, item.size);
-        i.putExtra(EXTRA_DEST_DIR, item.destDir);
-        i.putExtra(EXTRA_OVERWRITE, overwrite);
-        if (moveFromPath != null) i.putExtra(EXTRA_MOVE_FROM, moveFromPath);
-        String[] subs = item.subsArray();
-        if (subs != null && subs.length > 0) i.putExtra(EXTRA_SUBS, subs);
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
         else ctx.startService(i);
-    }
-
-    /** Starts the next queued item if nothing is currently downloading. */
-    public static void kickQueueIfIdle(Context ctx) {
-        if (DownloadState.isRunning()) return;
-        DownloadStore.Item next = nextQueued(ctx);
-        if (next != null) startItem(ctx, next, null, false);
     }
 
     private static DownloadStore.Item nextQueued(Context ctx) {
@@ -170,6 +205,7 @@ public class DownloadService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm != null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Downloads",
@@ -211,6 +247,18 @@ public class DownloadService extends Service {
         if (total > 0) b.setProgress(1000, (int) Math.min(1000, downloaded * 1000 / total), false);
         else b.setProgress(0, 0, true);
         nm.notify(NOTIF_ONGOING, b.build());
+    }
+
+    private void notifyWaitingForStremio(String name) {
+        if (nm == null) return;
+        nm.notify(NOTIF_ONGOING, builder()
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Waiting for Stremio")
+                .setContentText("Open Stremio to continue downloading " + name)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setContentIntent(mainPendingIntent())
+                .build());
     }
 
     private void notifyMoving(String name, long copied, long srcLen, double speed) {
@@ -274,26 +322,47 @@ public class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || !ACTION_START.equals(intent.getAction())) {
-            return START_NOT_STICKY;
-        }
-        if (worker != null && worker.isAlive()) {
-            return START_NOT_STICKY;
-        }
-        pauseRequested = false;
-        cancelRequested = false;
-        pauseToQueue = false;
+        lastStartId = startId;
+        // Android requires this after every start, even if a download is already running.
+        goForeground();
+        startNext();
+        // Sticky: if Android closes the app to free memory, it starts this service again
+        // (with a null intent) and the interrupted download carries on.
+        return START_STICKY;
+    }
 
-        Notification startNotif = builder()
+    private void goForeground() {
+        startForeground(NOTIF_ONGOING, builder()
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("Starting download…")
                 .setContentIntent(mainPendingIntent())
                 .setOngoing(true)
-                .build();
-        startForeground(NOTIF_ONGOING, startNotif);
+                .build());
+    }
 
-        runDownload(intent);
-        return START_NOT_STICKY;
+    /** Main thread only. Starts the next queued download, or stops if there is none. */
+    private void startNext() {
+        if (worker != null) return;
+        DownloadStore.requeueInterrupted(this);
+        DownloadStore.Item next = nextQueued(this);
+        if (next != null) {
+            goForeground();
+            runDownload(next);
+        } else {
+            removeForegroundNotification();
+            stopSelf(lastStartId); // does nothing if another start is already on its way
+        }
+    }
+
+    private static void onWorkerFinished() {
+        worker = null;
+        if (instance != null) instance.startNext();
+    }
+
+    private void checkSpace(String destDir, long total, long have, long reserved)
+            throws DriveException {
+        String problem = DriveSpace.problem(this, destDir, total, have, reserved);
+        if (problem != null) throw new DriveException(problem);
     }
 
     private void removeForegroundNotification() {
@@ -302,16 +371,29 @@ public class DownloadService extends Service {
         if (nm != null) nm.cancel(NOTIF_ONGOING);
     }
 
-    private void runDownload(final Intent intent) {
-        final String itemId = intent.getStringExtra(EXTRA_ITEM_ID);
-        final String hash = intent.getStringExtra(EXTRA_HASH);
-        final int idx = intent.getIntExtra(EXTRA_IDX, 0);
-        final String name = intent.getStringExtra(EXTRA_NAME);
-        final String destDir = intent.getStringExtra(EXTRA_DEST_DIR);
-        long size = intent.getLongExtra(EXTRA_SIZE, 0);
-        final boolean overwrite = intent.getBooleanExtra(EXTRA_OVERWRITE, false);
-        final String moveFrom = intent.getStringExtra(EXTRA_MOVE_FROM);
-        final String[] subs = intent.getStringArrayExtra(EXTRA_SUBS);
+    private void runDownload(final DownloadStore.Item item) {
+        final String itemId = item.id;
+        final String hash = item.hash;
+        final int idx = item.idx;
+        final String name = item.name;
+        final String destDir = item.destDir;
+        final long size = item.size;
+        final boolean overwrite = item.overwrite;
+        final String moveFrom = item.moveFrom;
+        final String[] subs = item.subsArray();
+
+        stopRequest = null;
+        DownloadState.moving = false;
+        DownloadState.streaming = false;
+        DownloadState.waitingForStremio = false;
+        DownloadState.activeHash = hash;
+        DownloadState.total = size;
+        DownloadState.bytes = item.savedBytes();
+        DownloadState.speed = 0;
+        DownloadState.activeItemId = itemId;
+        DownloadStore.updateStatus(this, itemId, DownloadStore.STATUS_DOWNLOADING, "");
+        DownloadState.set(DownloadState.RUNNING, item.safeName(),
+                item.finalFile().getAbsolutePath(), "");
 
         worker = new Thread(new Runnable() {
             @Override
@@ -335,108 +417,30 @@ public class DownloadService extends Service {
                     }
                     File finalFile = new File(dir, safe);
                     part = new File(dir, safe + ".part");
+                    // Check before touching anything, so a file that won't fit costs nothing.
+                    File oldPart = item.savedPart();
+                    boolean partHere = DriveSpace.sameDrive(oldPart.getPath(), destDir);
+                    long reclaim = overwrite
+                            ? finalFile.length() + (partHere ? oldPart.length() : 0) : 0;
+                    checkSpace(destDir, size, !overwrite && partHere ? oldPart.length() : 0,
+                            -reclaim);
                     if (overwrite) {
                         if (finalFile.exists() && !finalFile.delete()) {
                             throw new IOException("Could not overwrite the existing file");
                         }
                         if (part.exists()) part.delete();
+                        DownloadStore.clearPrep(DownloadService.this, itemId);
                     }
-                    DownloadState.moving = false;
-                    DownloadState.streaming = false;
-                    DownloadState.activeHash = hash;
-                    DownloadState.total = size;
-                    DownloadState.bytes = part.exists() ? part.length() : 0;
-                    DownloadState.speed = 0;
-                    DownloadState.activeItemId = itemId;
-                    DownloadStore.updateStatus(DownloadService.this, itemId,
-                            DownloadStore.STATUS_DOWNLOADING, "");
-                    DownloadState.set(DownloadState.RUNNING, safe, finalFile.getAbsolutePath(), "");
-
                     // Move an existing partial file from the old folder to the new one.
-                    if (!overwrite && !part.exists() && moveFrom != null && !moveFrom.isEmpty()) {
+                    if (!overwrite && !moveFrom.isEmpty()) {
                         File src = new File(moveFrom);
-                        if (src.isFile() && !src.getAbsolutePath().equals(part.getAbsolutePath())) {
-                            if (!dir.isDirectory() && !dir.mkdirs()) {
-                                throw new IOException("Folder is not available: "
-                                        + StorageLabels.prettyPath(DownloadService.this, destDir));
-                            }
+                        if (src.isFile() && !part.exists()) {
                             DownloadState.moving = true;
-                            DownloadState.bytes = 0;
-                            DownloadState.speed = 0;
-                            boolean moved;
-                            try {
-                                moved = src.renameTo(part);
-                            } catch (Exception e) {
-                                moved = false;
-                            }
-                            if (!moved) {
-                                long srcLen = src.length();
-                                byte[] mbuf = new byte[262144];
-                                long copied = 0;
-                                long winStart = System.currentTimeMillis();
-                                long winBytes = 0;
-                                long lastUi = 0;
-                                double emaCopy = -1;
-                                FileOutputStream mout = null;
-                                InputStream min = null;
-                                try {
-                                    min = new java.io.FileInputStream(src);
-                                    mout = new FileOutputStream(part);
-                                    int r;
-                                    while ((r = min.read(mbuf)) > 0) {
-                                        if (cancelRequested) throw new CancelException();
-                                        if (pauseRequested) throw new PauseException();
-                                        mout.write(mbuf, 0, r);
-                                        copied += r;
-                                        long now = System.currentTimeMillis();
-                                        if (now - winStart >= 500) {
-                                            double sp = (copied - winBytes) * 1000.0
-                                                    / Math.max(1, now - winStart);
-                                            emaCopy = emaCopy < 0 ? sp : (emaCopy * 0.7 + sp * 0.3);
-                                            winBytes = copied;
-                                            winStart = now;
-                                            DownloadState.bytes = copied;
-                                            DownloadState.speed = emaCopy;
-                                            if (now - lastUi >= 1000) {
-                                                lastUi = now;
-                                                notifyMoving(safe, copied, srcLen, emaCopy);
-                                            }
-                                        }
-                                    }
-                                    mout.flush();
-                                } catch (PauseException pe) {
-                                    try { if (mout != null) mout.flush(); } catch (Exception ignored) {}
-                                    try { if (mout != null) mout.close(); } catch (Exception ignored) {}
-                                    mout = null;
-                                    try { if (min != null) min.close(); } catch (Exception ignored) {}
-                                    min = null;
-                                    try { src.delete(); } catch (Exception ignored) {}
-                                    throw pe;
-                                } catch (CancelException ce) {
-                                    try { if (mout != null) mout.close(); } catch (Exception ignored) {}
-                                    mout = null;
-                                    try { if (min != null) min.close(); } catch (Exception ignored) {}
-                                    min = null;
-                                    if (part.exists()) part.delete();
-                                    try { src.delete(); } catch (Exception ignored) {}
-                                    throw ce;
-                                } catch (Exception ce) {
-                                    try { if (mout != null) mout.close(); } catch (Exception ignored) {}
-                                    try { if (min != null) min.close(); } catch (Exception ignored) {}
-                                    if (part.exists()) part.delete();
-                                    String m = ce.getMessage() == null ? ce.toString() : ce.getMessage();
-                                    throw new IOException("Could not move the partial download to the "
-                                            + "new folder: " + m);
-                                } finally {
-                                    try { if (mout != null) mout.close(); } catch (Exception ignored) {}
-                                    try { if (min != null) min.close(); } catch (Exception ignored) {}
-                                }
-                                try { src.delete(); } catch (Exception ignored) {}
-                            }
+                            if (!src.renameTo(part)) copyPartial(itemId, safe, src, part);
                             DownloadState.moving = false;
                             DownloadState.speed = 0;
-                            DownloadState.bytes = part.exists() ? part.length() : 0;
                         }
+                        DownloadStore.clearPrep(DownloadService.this, itemId);
                     }
 
                     long downloaded = part.exists() ? part.length() : 0;
@@ -448,6 +452,9 @@ public class DownloadService extends Service {
                     String url = StremioServer.BASE + "/" + hash + "/" + idx + "/"
                             + StremioServer.urlEncodeSegment(safe);
 
+                    // Android reports a write as done before the data reaches the drive, even
+                    // when the drive is full. Only bytes that have been synced count as saved.
+                    long savedBytes = downloaded;
                     int stagnantAttempts = 0;
                     long lastProgressBytes = downloaded;
                     long lastNotify = 0;
@@ -457,8 +464,9 @@ public class DownloadService extends Service {
                     double emaSpeed = -1;
 
                     while (true) {
-                        checkAbort();
+                        checkStop(itemId);
                         HttpURLConnection c = null;
+                        String driveError = null;
                         try {
                             c = (HttpURLConnection) new URL(url).openConnection();
                             c.setConnectTimeout(5000);
@@ -469,6 +477,7 @@ public class DownloadService extends Service {
                                 c.setRequestProperty("Range", "bytes=" + downloaded + "-");
                             }
                             int code = c.getResponseCode();
+                            DownloadState.waitingForStremio = false;
                             if (code == 416) {
                                 c.disconnect();
                                 c = null;
@@ -480,8 +489,9 @@ public class DownloadService extends Service {
                             }
                             DownloadState.streaming = true;
                             if (code == 200 && downloaded > 0) {
-                                new FileOutputStream(part, false).close();
+                                openPart(part, false, destDir).close();
                                 downloaded = 0;
+                                savedBytes = 0;
                                 DownloadState.bytes = 0;
                             }
                             if (code == 206) {
@@ -492,18 +502,25 @@ public class DownloadService extends Service {
                                 if (cl > 0) total = downloaded + cl;
                             }
                             DownloadState.total = total;
+                            checkSpace(destDir, total, downloaded, 0);
 
                             InputStream in = c.getInputStream();
-                            FileOutputStream out = new FileOutputStream(part, true);
+                            FileOutputStream out = openPart(part, true, destDir);
                             try {
                                 byte[] buf = new byte[262144];
                                 long windowStart = System.currentTimeMillis();
                                 long windowBytes = downloaded;
+                                long lastDriveCheck = windowStart;
                                 int n;
                                 while ((n = in.read(buf)) > 0) {
-                                    if (cancelRequested) throw new CancelException();
-                                    if (pauseRequested) throw new PauseException();
-                                    out.write(buf, 0, n);
+                                    checkStop(itemId);
+                                    try {
+                                        out.write(buf, 0, n);
+                                    } catch (IOException e) {
+                                        driveError = DriveSpace.writeError(
+                                                DownloadService.this, destDir, e);
+                                        throw new DriveException(driveError);
+                                    }
                                     downloaded += n;
                                     long now = System.currentTimeMillis();
                                     if (now - windowStart >= 1000) {
@@ -520,12 +537,43 @@ public class DownloadService extends Service {
                                             notifyProgress(safe, downloaded, total, emaSpeed);
                                         }
                                     }
+                                    if (now - lastDriveCheck >= DRIVE_CHECK_MS) {
+                                        try {
+                                            syncToDrive(out, destDir);
+                                        } catch (DriveException e) {
+                                            driveError = e.getMessage();
+                                            throw e;
+                                        }
+                                        savedBytes = downloaded;
+                                        if (downloaded < total && DriveSpace.isFull(destDir)) {
+                                            throw new DriveException(DriveSpace.fullMessage(
+                                                    DownloadService.this, destDir));
+                                        }
+                                        lastDriveCheck = System.currentTimeMillis();
+                                    }
                                 }
                             } finally {
-                                try { out.flush(); } catch (Exception ignored) {}
+                                // Android reports a lost write only once, so after an error
+                                // another sync could wrongly look fine.
+                                if (driveError == null) {
+                                    try {
+                                        syncToDrive(out, destDir);
+                                        savedBytes = downloaded;
+                                    } catch (DriveException e) {
+                                        driveError = e.getMessage();
+                                    }
+                                }
                                 try { out.close(); } catch (Exception ignored) {}
                                 try { in.close(); } catch (Exception ignored) {}
+                                if (driveError != null) {
+                                    // Drop what never reached the drive, so a resume carries
+                                    // on from good data.
+                                    trimPart(part, savedBytes);
+                                    downloaded = savedBytes;
+                                    DownloadState.bytes = downloaded;
+                                }
                             }
+                            if (driveError != null) throw new DriveException(driveError);
                             c.disconnect();
                             c = null;
                             DownloadState.streaming = false;
@@ -535,11 +583,22 @@ public class DownloadService extends Service {
                                 DownloadState.total = total;
                             }
                             if (downloaded >= total) break;
-                        } catch (PauseException ce) {
-                            throw ce;
-                        } catch (CancelException ce) {
-                            throw ce;
+                        } catch (DriveException e) {
+                            if (c != null) c.disconnect();
+                            throw e;
+                        } catch (ConnectException e) {
+                            // Stremio itself isn't running. Android often closes it along with
+                            // this app, so wait for it rather than give up on the download.
+                            if (!DownloadState.waitingForStremio) {
+                                DownloadState.waitingForStremio = true;
+                                notifyWaitingForStremio(safe);
+                            }
+                            DownloadState.speed = 0;
+                            stagnantAttempts = 0;
+                            sleepQuietly(2500);
+                            continue;
                         } catch (IOException e) {
+                            if (driveError != null) throw new DriveException(driveError);
                             DownloadState.streaming = false;
                             if (c != null) {
                                 try { c.disconnect(); } catch (Exception ignored) {}
@@ -571,7 +630,18 @@ public class DownloadService extends Service {
                         sleepQuietly(2500);
                     }
 
-                    checkAbort();
+                    checkStop(itemId);
+                    // Make sure all of it is really on the drive before calling it finished.
+                    try (RandomAccessFile done = new RandomAccessFile(part, "rw")) {
+                        done.getFD().sync();
+                    } catch (IOException e) {
+                        throw new DriveException(DriveSpace.writeError(
+                                DownloadService.this, destDir, e));
+                    }
+                    if (part.length() < total) {
+                        throw new IOException("Only " + fmtSize(part.length()) + " of "
+                                + fmtSize(total) + " reached the drive. Resume to get the rest.");
+                    }
                     if (finalFile.exists() && !finalFile.delete()) {
                         throw new IOException("Could not replace the existing file");
                     }
@@ -589,27 +659,19 @@ public class DownloadService extends Service {
                     DownloadStore.updateStatus(DownloadService.this, itemId,
                             DownloadStore.STATUS_DONE, "");
                     DownloadState.set(DownloadState.DONE, safe, finalFile.getAbsolutePath(), subsMsg);
-                    removeForegroundNotification();
                 } catch (PauseException ce) {
-                    DownloadState.moving = false;
-                    DownloadState.speed = 0;
-                    if (part != null && part.exists()) DownloadState.bytes = part.length();
-                    // Switching to another download puts this one back in the queue (keeping
-                    // its original place in line) so it resumes after the chosen one ends.
-                    // A normal Pause leaves it as Paused until the user resumes it.
-                    boolean requeue = pauseToQueue;
-                    pauseToQueue = false;
-                    DownloadStore.updateStatus(DownloadService.this, itemId,
-                            requeue ? DownloadStore.STATUS_QUEUED : DownloadStore.STATUS_PAUSED, "");
+                    // Switching to another download puts this one back in the queue, so it
+                    // carries on by itself later. Only a Pause from the user leaves it paused.
+                    DownloadStore.updateStatus(DownloadService.this, itemId, ce.requeue
+                            ? DownloadStore.STATUS_QUEUED : DownloadStore.STATUS_PAUSED, "");
                     DownloadState.set(DownloadState.PAUSED, safe, "", "");
-                    removeForegroundNotification();
                 } catch (CancelException ce) {
                     DownloadState.moving = false;
                     DownloadState.speed = 0;
                     if (part != null) part.delete();
+                    if (!moveFrom.isEmpty()) new File(moveFrom).delete();
                     DownloadStore.remove(DownloadService.this, itemId);
                     DownloadState.set(DownloadState.CANCELLED, safe, "", "");
-                    removeForegroundNotification();
                 } catch (Exception e) {
                     DownloadState.moving = false;
                     String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -618,27 +680,98 @@ public class DownloadService extends Service {
                             DownloadStore.STATUS_ERROR, msg);
                     DownloadState.set(DownloadState.ERROR, safe, "", msg);
                     notifyError(safe, msg);
-                    removeForegroundNotification();
                 } finally {
-                    pauseToQueue = false;
                     DownloadState.moving = false;
-                    if (wakeLock != null && wakeLock.isHeld()) {
-                        try { wakeLock.release(); } catch (Exception ignored) {}
-                    }
-                    worker = null;
+                    DownloadState.waitingForStremio = false;
                     DownloadState.activeItemId = null;
                     DownloadState.activeHash = null;
                     DownloadState.streaming = false;
-                    DownloadStore.Item next = nextQueued(DownloadService.this);
-                    if (next != null) {
-                        startItem(DownloadService.this, next, null, false);
-                    } else {
-                        stopSelf();
+                    if (wakeLock != null && wakeLock.isHeld()) {
+                        try { wakeLock.release(); } catch (Exception ignored) {}
                     }
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            onWorkerFinished();
+                        }
+                    });
                 }
             }
         }, "stremio-grab-download");
         worker.start();
+    }
+
+    /** Makes Android write everything to the drive now, which is when a full drive shows up. */
+    private void syncToDrive(FileOutputStream out, String destDir) throws DriveException {
+        try {
+            out.getFD().sync();
+        } catch (IOException e) {
+            throw new DriveException(DriveSpace.writeError(this, destDir, e));
+        }
+    }
+
+    private static void trimPart(File part, long length) {
+        try (RandomAccessFile f = new RandomAccessFile(part, "rw")) {
+            if (f.length() > length) f.setLength(length);
+        } catch (IOException ignored) {
+        }
+    }
+
+    private FileOutputStream openPart(File part, boolean append, String destDir)
+            throws DriveException {
+        try {
+            return new FileOutputStream(part, append);
+        } catch (IOException e) {
+            throw new DriveException(DriveSpace.writeError(this, destDir, e));
+        }
+    }
+
+    /**
+     * Copies a partial file to another drive. The original is only deleted once the copy is
+     * complete, so stopping partway loses nothing.
+     */
+    private void copyPartial(String itemId, String safe, File src, File part)
+            throws IOException, PauseException, CancelException {
+        File tmp = new File(part.getPath() + ".moving");
+        long srcLen = src.length();
+        boolean complete = false;
+        try (InputStream in = new java.io.FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[262144];
+            long copied = 0;
+            long winStart = System.currentTimeMillis();
+            long winBytes = 0;
+            double ema = -1;
+            DownloadState.bytes = 0;
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                checkStop(itemId);
+                out.write(buf, 0, r);
+                copied += r;
+                long now = System.currentTimeMillis();
+                if (now - winStart >= 1000) {
+                    double sp = (copied - winBytes) * 1000.0 / (now - winStart);
+                    ema = ema < 0 ? sp : (ema * 0.7 + sp * 0.3);
+                    winBytes = copied;
+                    winStart = now;
+                    DownloadState.bytes = copied;
+                    DownloadState.speed = ema;
+                    notifyMoving(safe, copied, srcLen, ema);
+                }
+            }
+            out.getFD().sync();
+            complete = copied >= srcLen;
+        } catch (IOException e) {
+            throw new IOException("Could not move the partial download to the new folder: "
+                    + DriveSpace.writeError(this, part.getParent(), e));
+        } finally {
+            if (!complete) tmp.delete();
+        }
+        if (!complete || !tmp.renameTo(part)) {
+            tmp.delete();
+            throw new IOException("Could not move the partial download to the new folder");
+        }
+        src.delete();
     }
 
     private static void sleepQuietly(long ms) {
@@ -715,7 +848,10 @@ public class DownloadService extends Service {
 
     @Override
     public void onDestroy() {
-        pauseRequested = true;
+        // If a download is still going, put it back in the queue rather than pausing it.
+        String active = DownloadState.activeItemId;
+        if (worker != null && active != null) backToQueue(active);
+        if (instance == this) instance = null;
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }

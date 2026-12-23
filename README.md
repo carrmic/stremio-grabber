@@ -24,11 +24,11 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
   - **Download This Stream…** adds the currently playing video. It starts right away when idle,
     or waits as **Queued** when another download is running.
   - One download runs at a time. Select a row and press OK for:
-    - **Pause download** (keeps the partial file)
-    - **Resume download / Start now** — switches the active download: the current one is
-      automatically put back into the queue (keeping its original place in line), so it resumes
-      after the chosen one finishes. Queued items run oldest-first; manually paused items stay
-      paused until resumed; queued rows show any partial bytes already downloaded.
+    - **Pause** — the only thing that ever pauses a download. Anything else that interrupts one
+      (switching, Android closing the app) puts it back in the queue.
+    - **Resume now / Start now** — switches to that download; the current one goes back in the
+      queue and carries on afterwards.
+    - **Add to queue / Move to back of queue** — waits its turn. The queue runs oldest first.
     - **Cancel download…** (confirmation dialog; deletes the partial file, removes the item, and
       cannot be resumed)
     - **Play (Open with…)** and **Remove from list** for completed downloads
@@ -39,6 +39,13 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
 - **Resumable background downloads** — runs as a foreground service with a notification and wake
   lock, so it keeps downloading while you back out to the home screen or browse files. Partial
   downloads (`.part`) resume with HTTP `Range` requests after a pause, app restart, or kill.
+  If Android closes the app to free memory, the service restarts and the download carries on.
+  If Stremio itself was closed, the download waits until Stremio is open again.
+- **Drive checks** — before a download is added, checks free space (counting downloads already in
+  the queue for that drive) and FAT32's 4 GB file limit. While downloading, data is
+  written through to the drive every few seconds, so a drive that fills up stops the download
+  with a "drive is full" message, and only data that was really saved is kept.
+- **Unfinished file warning** — opening a `.part` file says how much of it is there first.
 - **Move partial on destination change** — picking a new folder for an existing download moves
   the `.part` file there (copy + delete across USB volumes) and continues from its bytes.
 - **Bundled subtitles** — the video's own subtitle files in the same torrent (`.srt`, `.vtt`,
@@ -134,6 +141,7 @@ src/com/stremiograb/
   StremioServer.java         Stremio local-server stats client + Now Playing detection
   StorageLabels.java         friendly drive names / breadcrumb paths
   DownloadState.java         in-process live download state
+  DriveSpace.java            free space and FAT32 file-size checks
 res/                         layouts, drawables, colors, strings, banner & icon
 build.ps1                    builds and signs StremioGrab.apk (no Gradle needed)
 ```
@@ -161,9 +169,9 @@ distributed builds.
 
 ## Limitations / notes
 
-- Downloads only work while Stremio's local server is alive. If Stremio is killed, the download
-  stops with an error after its retry window; the `.part` remains and can be resumed later
-  (Stremio's server rebuilds the torrent engine from the info hash, which can take a moment).
+- Downloads only work while Stremio's local server is alive. If Stremio is closed, the download
+  waits and carries on once Stremio is open again (Stremio's server rebuilds the torrent engine
+  from the info hash, which can take a moment).
 - Only the video file Stremio is playing is downloaded (one file per download; multiple
   downloads are queued one at a time).
 - Subtitles are fetched only when the torrent itself bundles subtitle files. Stremio's online

@@ -9,7 +9,6 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
-import java.io.File;
 import java.util.List;
 import java.util.Locale;
 
@@ -41,6 +40,7 @@ public class HomeActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_home);
+        showVersion(this);
         btnStart = (Button) findViewById(R.id.btn_start_grabber);
         btnBrowse = (Button) findViewById(R.id.btn_browse_files);
         statusText = (TextView) findViewById(R.id.home_status);
@@ -61,9 +61,19 @@ public class HomeActivity extends Activity {
         });
     }
 
+    /** Fills in the small version number next to the app's name. */
+    static void showVersion(Activity a) {
+        try {
+            String v = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName;
+            ((TextView) a.findViewById(R.id.app_version)).setText("v" + v);
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        DownloadService.kickQueue(this); // carry on with anything that was interrupted
         handler.removeCallbacks(ticker);
         handler.post(ticker);
     }
@@ -90,7 +100,9 @@ public class HomeActivity extends Activity {
         int muted = getResources().getColor(R.color.text_muted);
 
         if (DownloadState.RUNNING.equals(st)) {
-            StringBuilder sb = new StringBuilder("Downloading  ");
+            boolean waitingForStremio = DownloadState.waitingForStremio;
+            StringBuilder sb = new StringBuilder(waitingForStremio
+                    ? "Waiting for Stremio — open it to continue  " : "Downloading  ");
             sb.append(DownloadState.fileName).append("\n");
             sb.append(DownloadService.fmtSize2(DownloadState.bytes));
             if (DownloadState.total > 0) {
@@ -98,17 +110,20 @@ public class HomeActivity extends Activity {
                 sb.append(String.format(Locale.US, "  (%.1f%%)",
                         DownloadState.bytes * 100.0 / DownloadState.total));
             }
-            sb.append("  •  ").append(DownloadService.fmtSize2((long) DownloadState.speed)).append("/s");
-            if (DownloadState.total > 0) {
-                String eta = DownloadService.fmtEta(DownloadState.total - DownloadState.bytes,
-                        DownloadState.speed);
-                sb.append("  •  ETA ").append(eta != null ? eta : "--");
+            if (!waitingForStremio) {
+                sb.append("  •  ").append(DownloadService.fmtSize2((long) DownloadState.speed))
+                        .append("/s");
+                if (DownloadState.total > 0) {
+                    String eta = DownloadService.fmtEta(DownloadState.total - DownloadState.bytes,
+                            DownloadState.speed);
+                    sb.append("  •  ETA ").append(eta != null ? eta : "--");
+                }
+                sb.append("  •  running in background");
             }
-            sb.append("  •  running in background");
             int waiting = queuedCount();
             if (waiting > 0) sb.append("  •  ").append(waiting).append(" queued");
             statusText.setText(sb.toString());
-            statusText.setTextColor(good);
+            statusText.setTextColor(waitingForStremio ? accent : good);
             return;
         }
 
@@ -133,8 +148,7 @@ public class HomeActivity extends Activity {
         String extra = "";
         if (otherWaiting > 1) extra = "  (+" + (otherWaiting - 1) + " more)";
         if (paused != null) {
-            File part = paused.partFile();
-            long bytes = part.exists() ? part.length() : 0;
+            long bytes = paused.savedBytes();
             statusText.setText("Download paused — " + paused.name + extra + "\n"
                     + progressLine(bytes, paused.size)
                     + " — open Stream Grabber to resume.");
@@ -148,8 +162,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (queued != null) {
-            statusText.setText("Waiting to start — " + queued.name + extra
-                    + "\nOpen Stream Grabber to start it.");
+            statusText.setText("Starting — " + queued.name + extra);
             statusText.setTextColor(accent);
             return;
         }

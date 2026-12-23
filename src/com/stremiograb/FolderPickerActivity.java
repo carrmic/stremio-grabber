@@ -299,6 +299,10 @@ public class FolderPickerActivity extends Activity {
                 if (lf != null && root != null) {
                     currentRoot = root;
                     enterDir(lf);
+                    // Usually the next download goes to the same folder, so opening the picker
+                    // there starts on "Download here". Moving between folders keeps focus in
+                    // the list.
+                    if (!browseMode) btnSelect.requestFocus();
                 } else {
                     showRoots();
                 }
@@ -581,9 +585,46 @@ public class FolderPickerActivity extends Activity {
         super.onBackPressed();
     }
 
-    /** Opens our own "Open with" chooser (Stremio first, then registered player apps). */
-    private void openFile(File file) {
+    /** Opens a file, first warning if it's a download that hasn't finished. */
+    private void openFile(final File file) {
         if (file == null || !file.isFile()) return;
+        String name = file.getName().toLowerCase();
+        if (!name.endsWith(".part") && !name.endsWith(".moving")) {
+            openWith(file);
+            return;
+        }
+        long size = 0;
+        boolean active = false;
+        for (DownloadStore.Item it : DownloadStore.load(this)) {
+            if (!canonical(it.savedPart()).equals(canonical(file))) continue;
+            size = it.size;
+            active = DownloadService.isActive(it.id);
+        }
+        String have = DownloadService.fmtSize2(file.length());
+        String msg = file.getName() + "\n\n" + (size > 0
+                ? "Only " + have + " of " + DownloadService.fmtSize2(size)
+                        + String.format(java.util.Locale.US, " (%.0f%%)",
+                                Math.floor(file.length() * 100.0 / size)) + " is here"
+                        + (active ? " so far" : "")
+                : "Only the first " + have + " is here")
+                + ", so it will freeze or stop partway through."
+                + (active ? "" : "\n\nTo get the rest, resume it in Stream Grabber.");
+        new AlertDialog.Builder(this)
+                .setTitle(active ? "This is still downloading" : "This download isn't finished")
+                .setMessage(msg)
+                .setNegativeButton("Play anyway", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        openWith(file);
+                    }
+                })
+                .setPositiveButton("Cancel", null)
+                .show()
+                .getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    /** Opens our own "Open with" chooser (Stremio first, then registered player apps). */
+    private void openWith(File file) {
         Intent i = new Intent(this, OpenWithActivity.class);
         i.putExtra(OpenWithActivity.EXTRA_FILE, file.getAbsolutePath());
         startActivity(i);
@@ -608,8 +649,8 @@ public class FolderPickerActivity extends Activity {
         boolean partial = false;
         for (DownloadStore.Item it : DownloadStore.load(this)) {
             if (DownloadStore.STATUS_DONE.equals(it.status)
-                    || !canonical(it.partFile()).equals(canonical(file))) continue;
-            if (DownloadState.isRunning() && it.id.equals(DownloadState.activeItemId)) {
+                    || !canonical(it.savedPart()).equals(canonical(file))) continue;
+            if (DownloadService.isActive(it.id)) {
                 Toast.makeText(this, "This file is still downloading. Cancel it in Stream Grabber.",
                         Toast.LENGTH_LONG).show();
                 return;
@@ -677,13 +718,13 @@ public class FolderPickerActivity extends Activity {
         String inside = canonical(dir) + File.separator;
         for (DownloadStore.Item it : DownloadStore.load(this)) {
             if (DownloadStore.STATUS_DONE.equals(it.status)
-                    || !canonical(it.partFile()).startsWith(inside)) continue;
-            if (DownloadState.isRunning() && it.id.equals(DownloadState.activeItemId)) {
+                    || !canonical(it.savedPart()).startsWith(inside)) continue;
+            if (DownloadService.isActive(it.id)) {
                 Toast.makeText(this, "A download is saving into this folder. Cancel it in Stream"
                         + " Grabber first.", Toast.LENGTH_LONG).show();
                 return;
             }
-            partial |= it.partFile().exists();
+            partial |= it.savedPart().exists();
         }
         final boolean hasPartial = partial;
         final AlertDialog busy = showBusy("Checking what's in the folder…");

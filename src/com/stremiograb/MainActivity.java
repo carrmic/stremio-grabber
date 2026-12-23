@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
     private static final int ACT_CANCEL = 3;
     private static final int ACT_REMOVE = 4;
     private static final int ACT_PLAY = 5;
+    private static final int ACT_QUEUE = 6;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -65,6 +66,8 @@ public class MainActivity extends Activity {
     private ListView downloadList;
     private SharedPreferences prefs;
     private StremioServer.StreamInfo currentStream;
+    /** The video "Download this stream" was pressed for; Now Playing may change meanwhile. */
+    private StremioServer.StreamInfo pickedStream;
     private String lastDownloadState;
     private List<DownloadStore.Item> items = new ArrayList<DownloadStore.Item>();
     private DownloadAdapter adapter;
@@ -98,6 +101,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        HomeActivity.showVersion(this);
 
         streamFile = (TextView) findViewById(R.id.stream_file);
         streamDetails = (TextView) findViewById(R.id.stream_details);
@@ -135,7 +139,7 @@ public class MainActivity extends Activity {
                     if (DownloadStore.STATUS_DOWNLOADING.equals(existing.status)
                             || DownloadStore.STATUS_QUEUED.equals(existing.status)) {
                         Toast.makeText(MainActivity.this,
-                                "Already in My Downloads — pause or cancel it first",
+                                "Already in My Downloads",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
@@ -147,8 +151,8 @@ public class MainActivity extends Activity {
                     }
                     // paused / error: continue to the folder picker (resume, possibly in a new folder)
                 }
-                Intent i = new Intent(MainActivity.this, FolderPickerActivity.class);
-                startActivityForResult(i, REQ_PICK);
+                pickedStream = currentStream;
+                pickFolder();
             }
         });
 
@@ -172,6 +176,10 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void pickFolder() {
+        startActivityForResult(new Intent(this, FolderPickerActivity.class), REQ_PICK);
+    }
+
     private boolean isAppControlFocused() {
         View cf = getCurrentFocus();
         return cf == btnDownload || cf == btnGrant || cf == downloadList;
@@ -184,6 +192,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 30 && !hasFileAccess()) {
             requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 7);
         }
+        DownloadService.kickQueue(this); // carry on with anything that was interrupted
         handler.removeCallbacks(pollRunnable);
         handler.post(pollRunnable);
     }
@@ -313,18 +322,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ My Downloads
 
     private void refreshDownloadsUi() {
-        List<DownloadStore.Item> loaded = DownloadStore.load(this);
-        boolean running = DownloadState.isRunning() && DownloadState.activeItemId != null;
-        boolean changed = false;
-        for (DownloadStore.Item it : loaded) {
-            if (DownloadStore.STATUS_DOWNLOADING.equals(it.status)
-                    && !(running && it.id.equals(DownloadState.activeItemId))) {
-                it.status = DownloadStore.STATUS_PAUSED;
-                changed = true;
-            }
-        }
-        if (changed) DownloadStore.save(this, loaded);
-        items = loaded;
+        items = DownloadStore.load(this);
 
         String st = DownloadState.state;
         if (!st.equals(lastDownloadState)) {
@@ -381,16 +379,21 @@ public class MainActivity extends Activity {
             int secondary = getResources().getColor(R.color.text_secondary);
 
             nameV.setText(it.name);
-            boolean isActive = DownloadState.isRunning()
-                    && it.id.equals(DownloadState.activeItemId);
-            String status = isActive ? DownloadStore.STATUS_DOWNLOADING : it.status;
+            String status = statusOf(it);
 
             if (DownloadStore.STATUS_DOWNLOADING.equals(status)) {
                 long total = DownloadState.total > 0 ? DownloadState.total : it.size;
                 long bytes = DownloadState.bytes;
                 StringBuilder sb = new StringBuilder();
                 double speed = DownloadState.speed;
-                if (DownloadState.moving) {
+                if (DownloadState.waitingForStremio) {
+                    sb.append(DownloadService.fmtSize2(bytes));
+                    if (total > 0) {
+                        sb.append("  /  ").append(DownloadService.fmtSize2(total));
+                        sb.append(String.format(Locale.US, "  (%.1f%%)", bytes * 100.0 / total));
+                    }
+                    sb.append("   •   Waiting for Stremio");
+                } else if (DownloadState.moving) {
                     sb.append("Moving partial file…  ").append(DownloadService.fmtSize2(bytes));
                     if (total > 0) sb.append(" / ").append(DownloadService.fmtSize2(total));
                     sb.append("   •   ").append(DownloadService.fmtSize2((long) speed)).append("/s");
@@ -414,11 +417,11 @@ public class MainActivity extends Activity {
                 progV.setText(sb.toString());
                 progV.setTextColor(good);
                 bar.setProgress(total > 0 ? (int) Math.min(1000, bytes * 1000 / total) : 0);
-                detailV.setText("Downloading  •  "
+                detailV.setText((DownloadState.waitingForStremio
+                        ? "Open Stremio to continue  •  " : "Downloading  •  ")
                         + StorageLabels.prettyPath(MainActivity.this, it.destDir));
             } else if (DownloadStore.STATUS_QUEUED.equals(status)) {
-                File partQ = it.partFile();
-                long bytesQ = partQ.exists() ? partQ.length() : 0;
+                long bytesQ = it.savedBytes();
                 if (bytesQ > 0 && it.size > 0) {
                     progV.setText("Queued — " + DownloadService.fmtSize2(bytesQ) + " / "
                             + DownloadService.fmtSize2(it.size)
@@ -440,14 +443,12 @@ public class MainActivity extends Activity {
             } else if (DownloadStore.STATUS_ERROR.equals(status)) {
                 progV.setText("Failed — " + it.note);
                 progV.setTextColor(bad);
-                File partErr = it.partFile();
-                long bytesErr = partErr.exists() ? partErr.length() : 0;
+                long bytesErr = it.savedBytes();
                 bar.setProgress(it.size > 0 ? (int) Math.min(1000, bytesErr * 1000 / it.size) : 0);
                 detailV.setText("Destination: "
                         + StorageLabels.prettyPath(MainActivity.this, it.destDir));
             } else {
-                File part = it.partFile();
-                long bytes = part.exists() ? part.length() : 0;
+                long bytes = it.savedBytes();
                 long total = it.size;
                 StringBuilder sb = new StringBuilder();
                 sb.append(DownloadService.fmtSize2(bytes));
@@ -465,27 +466,52 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** An item's status; one that was cut off by Android closing the app counts as queued. */
+    private static String statusOf(DownloadStore.Item it) {
+        if (DownloadService.isActive(it.id)) return DownloadStore.STATUS_DOWNLOADING;
+        return DownloadStore.STATUS_DOWNLOADING.equals(it.status)
+                ? DownloadStore.STATUS_QUEUED : it.status;
+    }
+
+    /** True if another download is running or waiting its turn. */
+    private boolean othersInLine(String itemId) {
+        for (DownloadStore.Item it : DownloadStore.load(this)) {
+            if (it.id.equals(itemId)) continue;
+            String st = statusOf(it);
+            if (DownloadStore.STATUS_DOWNLOADING.equals(st)
+                    || DownloadStore.STATUS_QUEUED.equals(st)) return true;
+        }
+        return false;
+    }
+
     private void openItemMenu(int position) {
         if (position < 0 || position >= items.size()) return;
         final DownloadStore.Item item = items.get(position);
-        boolean active = DownloadState.isRunning() && item.id.equals(DownloadState.activeItemId);
-        String status = active ? DownloadStore.STATUS_DOWNLOADING : item.status;
+        String status = statusOf(item);
         final List<String> actions = new ArrayList<String>();
         final List<Integer> codes = new ArrayList<Integer>();
         if (DownloadStore.STATUS_DOWNLOADING.equals(status)) {
-            actions.add("Pause download");
+            actions.add("Pause");
             codes.add(ACT_PAUSE);
+            if (othersInLine(item.id)) {
+                actions.add("Move to back of queue");
+                codes.add(ACT_QUEUE);
+            }
             actions.add("Cancel download…");
             codes.add(ACT_CANCEL);
         } else if (DownloadStore.STATUS_QUEUED.equals(status)) {
             actions.add("Start now");
             codes.add(ACT_START);
+            actions.add("Pause");
+            codes.add(ACT_PAUSE);
             actions.add("Cancel download…");
             codes.add(ACT_CANCEL);
         } else if (DownloadStore.STATUS_PAUSED.equals(status)
                 || DownloadStore.STATUS_ERROR.equals(status)) {
-            actions.add("Resume download");
+            actions.add("Resume now");
             codes.add(ACT_START);
+            actions.add("Add to queue");
+            codes.add(ACT_QUEUE);
             actions.add("Cancel download…");
             codes.add(ACT_CANCEL);
         } else {
@@ -501,8 +527,9 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         int code = codes.get(which);
                         if (code == ACT_PAUSE) {
-                            DownloadService.pauseToQueue = false;
-                            DownloadService.pauseRequested = true;
+                            pauseItem(item);
+                        } else if (code == ACT_QUEUE) {
+                            queueItem(item);
                         } else if (code == ACT_START) {
                             startOrResumeItem(item);
                         } else if (code == ACT_CANCEL) {
@@ -580,30 +607,55 @@ public class MainActivity extends Activity {
 
     private void removeFromList(DownloadStore.Item item) {
         DownloadStore.remove(this, item.id);
-        DownloadService.kickQueueIfIdle(this);
+        DownloadService.kickQueue(this);
         refreshDownloadsUi();
     }
 
-    private void startOrResumeItem(DownloadStore.Item item) {
-        boolean running = DownloadState.isRunning();
-        DownloadStore.queueForStart(this, item.id, true); // priority: next in queue
-        DownloadStore.Item fresh = DownloadStore.find(this, item.id);
-        if (fresh == null) return;
-        if (running) {
-            // Pause whatever is running and put it back in the queue; the service then
-            // starts the next queued item (this one, because it now has top priority).
-            DownloadService.pauseToQueue = true;
-            DownloadService.pauseRequested = true;
-            Toast.makeText(this, "Switching to " + fresh.name, Toast.LENGTH_SHORT).show();
+    private void pauseItem(DownloadStore.Item item) {
+        if (DownloadService.isActive(item.id)) {
+            DownloadService.pause(item.id);
         } else {
-            DownloadService.startItem(this, fresh, null, false);
+            DownloadStore.Item now = DownloadStore.find(this, item.id);
+            // It may have finished or failed while the menu was open.
+            if (now != null && DownloadStore.STATUS_QUEUED.equals(statusOf(now))) {
+                DownloadStore.updateStatus(this, item.id, DownloadStore.STATUS_PAUSED, "");
+            }
+        }
+        refreshDownloadsUi();
+    }
+
+    /** Puts a download at the back of the queue. It starts by itself when its turn comes. */
+    private void queueItem(DownloadStore.Item item) {
+        DownloadStore.Item now = DownloadStore.find(this, item.id);
+        if (now == null || DownloadStore.STATUS_DONE.equals(now.status)) return;
+        boolean wait = othersInLine(item.id);
+        DownloadStore.queueForStart(this, item.id, false);
+        if (DownloadService.isActive(item.id)) DownloadService.backToQueue(item.id);
+        else DownloadService.kickQueue(this);
+        Toast.makeText(this, wait ? "Added to the queue"
+                : "Nothing else is downloading, so it's starting now", Toast.LENGTH_SHORT).show();
+        refreshDownloadsUi();
+    }
+
+    /** Starts a download right away. Whatever was downloading goes back in the queue. */
+    private void startOrResumeItem(DownloadStore.Item item) {
+        if (DownloadService.isActive(item.id)) return;
+        DownloadStore.Item now = DownloadStore.find(this, item.id);
+        if (now == null || DownloadStore.STATUS_DONE.equals(now.status)) return;
+        DownloadStore.queueForStart(this, item.id, true); // front of the queue
+        String active = DownloadState.activeItemId;
+        if (DownloadState.isRunning() && active != null) {
+            DownloadService.backToQueue(active);
+            Toast.makeText(this, "Switching to " + item.name
+                    + "\nThe other download is back in the queue", Toast.LENGTH_LONG).show();
+        } else {
+            DownloadService.kickQueue(this);
         }
         refreshDownloadsUi();
     }
 
     private void confirmCancel(final DownloadStore.Item item) {
-        File part = item.partFile();
-        long partLen = part.exists() ? part.length() : 0;
+        long partLen = item.savedBytes();
         String dest = StorageLabels.prettyPath(this, item.destDir);
         String msg = item.name + "\n\nThis will delete the partial file"
                 + (partLen > 0 ? " (" + DownloadService.fmtSize2(partLen) + ")" : "")
@@ -623,17 +675,16 @@ public class MainActivity extends Activity {
     }
 
     private void doCancel(DownloadStore.Item item) {
-        boolean active = DownloadState.isRunning() && item.id.equals(DownloadState.activeItemId);
-        if (active) {
+        if (DownloadService.isActive(item.id)) {
             // The service deletes the .part, removes the item and starts any queued item.
-            DownloadService.cancelRequested = true;
+            DownloadService.cancel(item.id);
         } else {
             try {
-                item.partFile().delete();
+                item.savedPart().delete();
             } catch (Exception ignored) {
             }
             DownloadStore.remove(this, item.id);
-            DownloadService.kickQueueIfIdle(this);
+            DownloadService.kickQueue(this);
         }
         refreshDownloadsUi();
     }
@@ -643,85 +694,127 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null) {
-            String path = data.getStringExtra(FolderPickerActivity.EXTRA_RESULT_PATH);
-            if (path != null && currentStream != null) {
-                prefs.edit().putString(PREF_DEST, path).apply();
-                File target = new File(path,
-                        DownloadService.sanitizeName(currentStream.fileName));
-                if (target.exists()) {
-                    new AlertDialog.Builder(this)
-                            .setTitle("File already exists")
-                            .setMessage(target.getName() + " is already in this folder.\n\nOverwrite it?")
-                            .setPositiveButton("Overwrite", new DialogInterface.OnClickListener() {
-                                @Override
-                                public void onClick(DialogInterface dialog, int which) {
-                                    proceedStart(path, true);
-                                }
-                            })
-                            .setNegativeButton("Cancel", null)
-                            .show();
-                } else {
-                    proceedStart(path, false);
-                }
-            } else if (currentStream == null) {
-                Toast.makeText(this, "Nothing is playing in Stremio anymore",
-                        Toast.LENGTH_SHORT).show();
-            }
+        if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return;
+        final String path = data.getStringExtra(FolderPickerActivity.EXTRA_RESULT_PATH);
+        if (path == null) return;
+        final StremioServer.StreamInfo stream = pickedStream != null ? pickedStream : currentStream;
+        if (stream == null) {
+            Toast.makeText(this, "Nothing is playing in Stremio anymore", Toast.LENGTH_SHORT).show();
+            return;
         }
+        prefs.edit().putString(PREF_DEST, path).apply();
+        File target = new File(path, DownloadService.sanitizeName(stream.fileName));
+        if (!target.exists()) {
+            checkFits(stream, path, false);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("File already exists")
+                .setMessage(target.getName() + " is already in this folder.\n\nOverwrite it?")
+                .setPositiveButton("Overwrite", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        checkFits(stream, path, true);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
-    private void proceedStart(String destDir, boolean overwrite) {
-        if (currentStream == null) return;
-        String safe = DownloadService.sanitizeName(currentStream.fileName);
-        String subsJoined = "";
-        if (currentStream.subtitles != null && !currentStream.subtitles.isEmpty()) {
-            StringBuilder sj = new StringBuilder();
-            for (int i = 0; i < currentStream.subtitles.size(); i++) {
-                if (i > 0) sj.append('\n');
-                sj.append(currentStream.subtitles.get(i));
-            }
-            subsJoined = sj.toString();
-        }
-        boolean running = DownloadState.isRunning();
+    /** Adds the download if the drive has room for it; otherwise says why not. */
+    private void checkFits(final StremioServer.StreamInfo stream, final String destDir,
+                           final boolean overwrite) {
         DownloadStore.Item existing = DownloadStore.findByHashIdx(this,
-                currentStream.infoHash, currentStream.fileIdx);
+                stream.infoHash, stream.fileIdx);
+        long have = 0;
+        if (existing != null && DriveSpace.sameDrive(existing.savedPart().getPath(), destDir)) {
+            have = existing.savedBytes();
+        }
+        long reclaim = overwrite
+                ? new File(destDir, DownloadService.sanitizeName(stream.fileName)).length() : 0;
+        String problem = DriveSpace.problem(this, destDir, stream.length, have, -reclaim);
+        boolean canAddAnyway = false;
+        if (problem == null) {
+            // It fits by itself. Does it still fit once the downloads ahead of it are done?
+            long planned = 0;
+            for (DownloadStore.Item it : DownloadStore.load(this)) {
+                String st = statusOf(it);
+                if ((existing != null && it.id.equals(existing.id))
+                        || !(DownloadStore.STATUS_DOWNLOADING.equals(st)
+                                || DownloadStore.STATUS_QUEUED.equals(st))
+                        || !DriveSpace.sameDrive(it.destDir, destDir)) continue;
+                boolean partHere = DriveSpace.sameDrive(it.savedPart().getPath(), destDir);
+                planned += Math.max(0, it.size - (partHere ? it.savedBytes() : 0));
+            }
+            if (planned > 0 && DriveSpace.problem(this, destDir, stream.length, have,
+                    planned - reclaim) != null) {
+                problem = "It fits right now, but the downloads ahead of it still need "
+                        + DownloadService.fmtSize(planned) + " on the same drive. There won't be "
+                        + "enough room left for this one unless you free some up.";
+                canAddAnyway = true;
+            }
+        }
+        if (problem == null) {
+            proceedStart(stream, destDir, overwrite);
+            return;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("This won't fit")
+                .setMessage(stream.fileName + "\n\n" + problem)
+                .setPositiveButton("Choose another folder", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        pickedStream = stream;
+                        pickFolder();
+                    }
+                })
+                .setNegativeButton("Cancel", null);
+        if (canAddAnyway) {
+            b.setNeutralButton("Add anyway", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    proceedStart(stream, destDir, overwrite);
+                }
+            });
+        }
+        b.show().getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    /** Adds the video to the back of the queue. It starts now only if nothing else is waiting. */
+    private void proceedStart(StremioServer.StreamInfo stream, String destDir, boolean overwrite) {
+        String subs = stream.subtitles == null ? ""
+                : android.text.TextUtils.join("\n", stream.subtitles);
+        DownloadStore.Item existing = DownloadStore.findByHashIdx(this,
+                stream.infoHash, stream.fileIdx);
+        if (existing != null && DownloadService.isActive(existing.id)) return;
+        boolean wait = othersInLine(existing == null ? null : existing.id);
         if (existing == null) {
             DownloadStore.Item it = new DownloadStore.Item();
             it.id = UUID.randomUUID().toString();
-            it.hash = currentStream.infoHash;
-            it.idx = currentStream.fileIdx;
-            it.name = currentStream.fileName;
-            it.size = currentStream.length;
+            it.hash = stream.infoHash;
+            it.idx = stream.fileIdx;
+            it.name = stream.fileName;
+            it.size = stream.length;
             it.destDir = destDir;
-            it.subs = subsJoined;
+            it.subs = subs;
             it.addedAt = System.currentTimeMillis();
-            it.status = DownloadStore.STATUS_QUEUED;
-            it.note = "";
+            it.overwrite = overwrite;
             DownloadStore.add(this, it);
-            if (running) {
-                Toast.makeText(this, "Added to My Downloads — queued. Select it there and choose "
-                        + "Start now to switch to it immediately.", Toast.LENGTH_LONG).show();
-            } else {
-                DownloadService.startItem(this, it, null, overwrite);
-            }
         } else {
-            String oldDest = existing.destDir;
-            File oldPart = new File(oldDest, safe + ".part");
-            File newPart = new File(destDir, safe + ".part");
-            String moveFrom = null;
-            if (!overwrite && !destDir.equals(oldDest) && oldPart.isFile() && !newPart.exists()) {
+            File oldPart = existing.savedPart();
+            File newPart = new File(destDir,
+                    DownloadService.sanitizeName(stream.fileName) + ".part");
+            String moveFrom = "";
+            if (!overwrite && oldPart.isFile() && !newPart.exists()) {
                 moveFrom = oldPart.getAbsolutePath();
             }
-            DownloadStore.updateFields(this, existing.id, destDir, currentStream.fileName,
-                    currentStream.length, subsJoined, true, running);
-            DownloadStore.Item fresh = DownloadStore.find(this, existing.id);
-            if (fresh != null && !running) {
-                DownloadService.startItem(this, fresh, moveFrom, overwrite);
-            } else if (running) {
-                Toast.makeText(this, "Added to My Downloads — queued behind the current download",
-                        Toast.LENGTH_LONG).show();
-            }
+            DownloadStore.requeueWith(this, existing.id, destDir, stream.fileName,
+                    stream.length, subs, moveFrom, overwrite);
+        }
+        DownloadService.kickQueue(this);
+        if (wait) {
+            Toast.makeText(this, "Added to the queue. It will start when the downloads ahead of it "
+                    + "are done.", Toast.LENGTH_LONG).show();
         }
         refreshDownloadsUi();
     }

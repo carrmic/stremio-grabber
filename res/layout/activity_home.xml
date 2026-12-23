@@ -41,13 +41,21 @@
                 android:textStyle="bold"
                 android:fontFamily="sans-serif-medium"
                 android:letterSpacing="0.02" />
+
+            <TextView
+                android:id="@+id/app_version"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:textColor="@color/text_muted"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="Stream catcher &amp; file browser for the Shield"
+            android:text="Stream catcher &amp; file browser"
             android:textColor="@color/text_muted"
             android:textSize="16sp" />
 
