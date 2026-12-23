@@ -167,6 +167,12 @@ public final class DownloadStore {
         }
     }
 
+    /** Sets the note on a finished item, unless it was removed or restarted meanwhile. */
+    public static synchronized void noteIfDone(Context ctx, String id, String note) {
+        Item it = find(ctx, id);
+        if (it != null && STATUS_DONE.equals(it.status)) updateStatus(ctx, id, STATUS_DONE, note);
+    }
+
     /** Clears the one-time move and overwrite steps once they are finished. */
     public static synchronized void clearPrep(Context ctx, String id) {
         List<Item> items = load(ctx);

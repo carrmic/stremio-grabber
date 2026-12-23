@@ -98,7 +98,7 @@ public class FolderPickerActivity extends Activity {
         hintView.setText("Up/down to move · OK opens a folder · Right jumps to the buttons · Back closes · Go up with UP or the Up row");
         if (browseMode) {
             titleView.setText("Open a file");
-            hintView.setText("OK opens a folder or file · Hold OK to delete · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
+            hintView.setText("OK opens a folder or file · Hold OK for subtitles or delete · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
             btnNew.setVisibility(View.GONE);
             btnSelect.setVisibility(View.GONE);
         }
@@ -507,6 +507,7 @@ public class FolderPickerActivity extends Activity {
             labels.add("Storage locations");
         }
 
+        if (browseMode) SubtitleFinder.adoptLegacyInFolder(dir);
         File[] fs = dir.listFiles();
         List<File> dirs = new ArrayList<File>();
         List<File> files = new ArrayList<File>();
@@ -631,18 +632,38 @@ public class FolderPickerActivity extends Activity {
     }
 
     private void openFileMenu(final File file) {
+        final boolean video = SubtitleMatcher.isVideo(file.getName());
+        String[] actions = video
+                ? new String[]{"Open with…", "Get subtitles…", "Delete file…"}
+                : new String[]{"Open with…", "Delete file…"};
         new AlertDialog.Builder(this)
                 .setTitle(file.getName())
-                .setItems(new String[]{"Open with…", "Delete file…"},
-                        new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                if (which == 0) openFile(file);
-                                else confirmDelete(file);
-                            }
-                        })
+                .setItems(actions, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) openFile(file);
+                        else if (video && which == 1) getSubtitles(file);
+                        else confirmDelete(file);
+                    }
+                })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void getSubtitles(final File file) {
+        SubtitlePicker.open(this, file, new Runnable() {
+            @Override
+            public void run() {
+                // Keep the downloads list right if this video is still on it.
+                for (DownloadStore.Item it : DownloadStore.load(FolderPickerActivity.this)) {
+                    if (canonical(it.finalFile()).equals(canonical(file))) {
+                        DownloadStore.noteIfDone(FolderPickerActivity.this, it.id,
+                                "English subtitles added");
+                    }
+                }
+                reloadInPlace(); // show the new subtitle file
+            }
+        });
     }
 
     private void confirmDelete(final File file) {

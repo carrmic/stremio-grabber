@@ -1,0 +1,188 @@
+package com.stremiograb;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+/** "Get subtitles": lets the user pick an English subtitle file for a finished download. */
+final class SubtitlePicker {
+    private static final int MAX_CHOICES = 40;
+
+    private final Activity activity;
+    private final File video;
+    private final VideoTitle parsed;
+    private final Runnable onSaved;
+    private List<SubtitleFinder.Title> titles = new ArrayList<SubtitleFinder.Title>();
+
+    private interface Step<T> {
+        T work() throws IOException;
+
+        void done(T result);
+    }
+
+    private SubtitlePicker(Activity activity, File video, Runnable onSaved) {
+        this.activity = activity;
+        this.video = video;
+        this.parsed = VideoTitle.parse(video.getName());
+        this.onSaved = onSaved;
+    }
+
+    static void open(Activity activity, File video, Runnable onSaved) {
+        new SubtitlePicker(activity, video, onSaved).findTitle();
+    }
+
+    private void findTitle() {
+        run("Looking for subtitles…", new Step<List<SubtitleFinder.Title>>() {
+            @Override
+            public List<SubtitleFinder.Title> work() throws IOException {
+                return SubtitleFinder.findTitles(parsed);
+            }
+
+            @Override
+            public void done(List<SubtitleFinder.Title> found) {
+                titles = found;
+                SubtitleFinder.Title sure = SubtitleFinder.certain(parsed, found);
+                if (found.isEmpty()) {
+                    message("Couldn't find this title", "Grabber read the title as “" + parsed.name
+                            + "” from the file name, and the online catalog doesn't have it.");
+                } else if (sure != null) {
+                    listSubtitles(sure);
+                } else {
+                    chooseTitle();
+                }
+            }
+        });
+    }
+
+    private void chooseTitle() {
+        String[] names = new String[titles.size()];
+        for (int i = 0; i < names.length; i++) names[i] = titles.get(i).label();
+        new AlertDialog.Builder(activity)
+                .setTitle("Which title is this?")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        listSubtitles(titles.get(which));
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void listSubtitles(final SubtitleFinder.Title title) {
+        run("Looking for subtitles…", new Step<List<SubtitleFinder.Subtitle>>() {
+            @Override
+            public List<SubtitleFinder.Subtitle> work() throws IOException {
+                return SubtitleFinder.forChoosing(
+                        SubtitleFinder.find(title, parsed, video), video.getName());
+            }
+
+            @Override
+            public void done(List<SubtitleFinder.Subtitle> subs) {
+                chooseSubtitle(title, subs);
+            }
+        });
+    }
+
+    private void chooseSubtitle(SubtitleFinder.Title title,
+                                final List<SubtitleFinder.Subtitle> subs) {
+        String what = title.label() + (parsed.isEpisode()
+                ? ", season " + parsed.season + " episode " + parsed.episode : "");
+        AlertDialog.Builder b = new AlertDialog.Builder(activity)
+                .setNegativeButton("Cancel", null);
+        if (titles.size() > 1) {
+            b.setNeutralButton("Wrong title?", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    chooseTitle();
+                }
+            });
+        }
+        if (subs.isEmpty()) {
+            b.setTitle("No English subtitles found")
+                    .setMessage("OpenSubtitles has none for " + what + ".").show();
+            return;
+        }
+        String[] names = new String[Math.min(subs.size(), MAX_CHOICES)];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = (i == 0 ? "Stremio's usual pick:  " : "") + subs.get(i).label();
+        }
+        b.setTitle("English subtitles for " + what)
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        save(subs.get(which));
+                    }
+                })
+                .show();
+    }
+
+    private void save(final SubtitleFinder.Subtitle s) {
+        run("Saving subtitles…", new Step<Void>() {
+            @Override
+            public Void work() throws IOException {
+                SubtitleFinder.save(s, video);
+                return null;
+            }
+
+            @Override
+            public void done(Void nothing) {
+                onSaved.run();
+                Toast.makeText(activity, "Subtitles saved. If the timing is off, choose Get "
+                        + "subtitles again and try another one.", Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void message(String title, String text) {
+        new AlertDialog.Builder(activity).setTitle(title).setMessage(text)
+                .setPositiveButton("OK", null).show();
+    }
+
+    /** Runs a step in the background behind a small progress dialog that Back can cancel. */
+    private <T> void run(String busyText, final Step<T> step) {
+        final boolean[] cancelled = {false};
+        final AlertDialog busy = new AlertDialog.Builder(activity).setMessage(busyText).show();
+        busy.setCanceledOnTouchOutside(false);
+        busy.setOnCancelListener(new DialogInterface.OnCancelListener() {
+            @Override
+            public void onCancel(DialogInterface d) {
+                cancelled[0] = true;
+            }
+        });
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                T result = null;
+                Exception error = null;
+                try {
+                    result = step.work();
+                } catch (Exception e) {
+                    error = e;
+                }
+                final T r = result;
+                final Exception err = error;
+                activity.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (cancelled[0] || activity.isFinishing() || activity.isDestroyed()) return;
+                        busy.dismiss();
+                        if (err == null) {
+                            step.done(r);
+                        } else {
+                            message("Couldn't get subtitles", err instanceof java.net.UnknownHostException
+                                    ? "The Shield doesn't seem to be online."
+                                    : String.valueOf(err.getMessage()));
+                        }
+                    }
+                });
+            }
+        }, "subtitle-search").start();
+    }
+}

@@ -23,6 +23,8 @@ public final class DownloadState {
     public static volatile boolean streaming = false;
     /** True while the download can't continue because Stremio isn't open. */
     public static volatile boolean waitingForStremio = false;
+    /** The finished item whose subtitles are being looked up, or null. */
+    public static volatile String subtitlesFor = null;
     public static volatile long updatedAt = 0;
 
     private DownloadState() {

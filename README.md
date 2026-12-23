@@ -48,6 +48,12 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
 - **Unfinished file warning** — opening a `.part` file says how much of it is there first.
 - **Move partial on destination change** — picking a new folder for an existing download moves
   the `.part` file there (copy + delete across USB volumes) and continues from its bytes.
+- **Online subtitles** — when a finished video has no English subtitles, bundled or embedded, the
+  title is looked up in Stremio's catalog (Cinemeta) and the first English subtitle from the
+  OpenSubtitles add-on is saved next to it as `<movie name>.srt`, so other players pick it up
+  automatically. That is the one Stremio plays by default. If the title isn't certain, nothing is
+  added. **Get subtitles…**, on a finished download or by holding OK on any video in Browse files,
+  lists them all to pick from. This sends the title, file name, size and OpenSubtitles hash to those two services.
 - **Bundled subtitles** — the video's own subtitle files in the same torrent (`.srt`, `.vtt`,
   `.ass`, `.ssa`, `.sub`, `.smi`) are fetched after the video completes and saved next to it. In
   a series pack only the matching episode's subtitles are taken. Files not already named after
@@ -71,7 +77,7 @@ Tested on an Nvidia Shield running Android 11 (API 30). Prebuilt APKs are attach
   - Other apps registered for the file type (VLC, Gallery, X-plore, …) follow below and receive
     a read-only `content://` URI with a temporary read grant.
   - Nothing is ever saved as a default; the chooser is shown every time.
-- **Delete files** — hold OK on a file or folder in Browse files for Open / Delete, with a
+- **Delete files** — hold OK on a file or folder in Browse files and choose Delete, with a
   confirmation (for a folder, it says how many files and how much data go with it).
   Removing a completed download from the list also asks whether to delete its file.
 - **Home screen** — **Stream Grabber** and **Browse files** with a live download status line.
@@ -141,6 +147,10 @@ src/com/stremiograb/
   StremioServer.java         Stremio local-server stats client + Now Playing detection
   StorageLabels.java         friendly drive names / breadcrumb paths
   DownloadState.java         in-process live download state
+  SubtitleFinder.java        title lookup and OpenSubtitles search/download
+  SubtitlePicker.java        "Get subtitles" dialogs
+  VideoTitle.java            title, year and episode from a file name
+  VideoTracks.java           checks for subtitles inside a video
   DriveSpace.java            free space and FAT32 file-size checks
 res/                         layouts, drawables, colors, strings, banner & icon
 build.ps1                    builds and signs StremioGrab.apk (no Gradle needed)
@@ -174,8 +184,8 @@ distributed builds.
   from the info hash, which can take a moment).
 - Only the video file Stremio is playing is downloaded (one file per download; multiple
   downloads are queued one at a time).
-- Subtitles are fetched only when the torrent itself bundles subtitle files. Stremio's online
-  subtitle add-ons (OpenSubtitles, etc.) are not fetched.
+- Subtitles found online are matched by title, so their timing can be off for some releases. Grabber
+  can't see which subtitle was picked by hand in Stremio; use Get subtitles to choose the same one.
 - When opening a file in Stremio via the player deep link, Stremio receives only the video URL
   and does not auto-load sidecar `.srt` files from the same folder.
 - The app is tailored to Stremio's Android TV app (package `com.stremio.one`) and the local

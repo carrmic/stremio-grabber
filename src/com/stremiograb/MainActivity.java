@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private static final int ACT_REMOVE = 4;
     private static final int ACT_PLAY = 5;
     private static final int ACT_QUEUE = 6;
+    private static final int ACT_SUBTITLES = 7;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -438,8 +439,11 @@ public class MainActivity extends Activity {
                 progV.setText("Complete  •  " + DownloadService.fmtSize2(it.size));
                 progV.setTextColor(good);
                 bar.setProgress(1000);
+                String note = it.id.equals(DownloadState.subtitlesFor)
+                        ? "Looking for subtitles…" : it.note;
                 detailV.setText("Saved to "
-                        + StorageLabels.prettyPath(MainActivity.this, it.destDir));
+                        + StorageLabels.prettyPath(MainActivity.this, it.destDir)
+                        + (note.isEmpty() ? "" : "  •  " + note));
             } else if (DownloadStore.STATUS_ERROR.equals(status)) {
                 progV.setText("Failed — " + it.note);
                 progV.setTextColor(bad);
@@ -517,6 +521,10 @@ public class MainActivity extends Activity {
         } else {
             actions.add("Play (Open with…)");
             codes.add(ACT_PLAY);
+            if (SubtitleMatcher.isVideo(item.safeName())) {
+                actions.add("Get subtitles…");
+                codes.add(ACT_SUBTITLES);
+            }
             actions.add("Remove from list");
             codes.add(ACT_REMOVE);
         }
@@ -545,6 +553,8 @@ public class MainActivity extends Activity {
                                 i.putExtra(OpenWithActivity.EXTRA_FILE, f.getAbsolutePath());
                                 startActivity(i);
                             }
+                        } else if (code == ACT_SUBTITLES) {
+                            getSubtitles(item);
                         } else if (code == ACT_REMOVE) {
                             confirmRemove(item);
                         }
@@ -552,6 +562,22 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void getSubtitles(final DownloadStore.Item item) {
+        File f = item.finalFile();
+        if (!f.isFile()) {
+            Toast.makeText(this, "File not found — it may have been moved or deleted",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        SubtitlePicker.open(this, f, new Runnable() {
+            @Override
+            public void run() {
+                DownloadStore.noteIfDone(MainActivity.this, item.id, "English subtitles added");
+                refreshDownloadsUi();
+            }
+        });
     }
 
     /** Removes a completed download from the list, asking whether to delete its file too. */

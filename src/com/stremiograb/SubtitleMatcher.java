@@ -166,6 +166,7 @@ public final class SubtitleMatcher {
 
     /** Subtitle files next to a video on disk that Stremio's player can show. */
     public static List<File> findSidecars(File video) {
+        SubtitleFinder.adoptLegacyName(video);
         List<File> out = new ArrayList<File>();
         File dir = video.getParentFile();
         File[] files = dir == null ? null : dir.listFiles();

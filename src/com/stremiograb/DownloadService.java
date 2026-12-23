@@ -659,6 +659,10 @@ public class DownloadService extends Service {
                     DownloadStore.updateStatus(DownloadService.this, itemId,
                             DownloadStore.STATUS_DONE, "");
                     DownloadState.set(DownloadState.DONE, safe, finalFile.getAbsolutePath(), subsMsg);
+                    // The movie is finished either way; missing subtitles are a bonus.
+                    DownloadState.subtitlesFor = itemId;
+                    DownloadStore.noteIfDone(DownloadService.this, itemId,
+                            SubtitleFinder.addIfMissing(finalFile));
                 } catch (PauseException ce) {
                     // Switching to another download puts this one back in the queue, so it
                     // carries on by itself later. Only a Pause from the user leaves it paused.
@@ -685,6 +689,7 @@ public class DownloadService extends Service {
                     DownloadState.waitingForStremio = false;
                     DownloadState.activeItemId = null;
                     DownloadState.activeHash = null;
+                    DownloadState.subtitlesFor = null;
                     DownloadState.streaming = false;
                     if (wakeLock != null && wakeLock.isHeld()) {
                         try { wakeLock.release(); } catch (Exception ignored) {}
