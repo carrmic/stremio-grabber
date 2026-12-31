@@ -4,10 +4,16 @@
     <color name="card">#FF171C24</color>
     <color name="accent">#FF7A61FF</color>
     <color name="accent_deep">#FF6D4AFF</color>
+    <!-- A title filling up as its stream loads, from left to right. -->
+    <color name="fill_start">#FF3D9BFF</color>
+    <color name="fill_end">#FF8F78FF</color>
     <color name="text_primary">#FFF5F7FA</color>
     <color name="text_secondary">#FFB8C0CC</color>
     <color name="text_muted">#FF7D8794</color>
+    <color name="watched_time">#FF969EAC</color>
     <color name="good">#FF8FE3B0</color>
+    <color name="stream_mark">#FFFFE58A</color>
+    <color name="stream_line">#FFFFDE21</color>
     <color name="bad">#FFFF7B7B</color>
     <color name="btn_normal">#FF232B36</color>
     <color name="btn_disabled">#FF161B22</color>

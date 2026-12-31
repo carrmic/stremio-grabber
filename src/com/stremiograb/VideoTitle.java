@@ -59,6 +59,25 @@ final class VideoTitle {
         return t;
     }
 
+    private static final Pattern QUALITY = Pattern.compile(
+            "(?i)(?<![a-z0-9])(?:(4k|uhd|2160p)|(1440|1080|720|576|480)[pi])(?![a-z0-9])");
+
+    /** "4K" or "1080p", or "" if the file name doesn't say. */
+    static String qualityOf(String fileName) {
+        Matcher m = QUALITY.matcher(fileName);
+        return !m.find() ? "" : m.group(1) != null ? "4K" : m.group(2) + "p";
+    }
+
+    /** The same from the size of the picture. Wide movies have fewer lines than their name says. */
+    static String qualityOf(int width, int height) {
+        if (width <= 0 || height <= 0) return "";
+        if (width >= 3200 || height >= 1800) return "4K";
+        if (width >= 2300 || height >= 1300) return "1440p";
+        if (width >= 1700 || height >= 1000) return "1080p";
+        if (width >= 1100 || height >= 700) return "720p";
+        return "SD";
+    }
+
     /** Letters and digits only, for comparing titles that are punctuated differently. */
     static String key(String title) {
         return title.toLowerCase(Locale.US).replace("&", "and").replaceAll("[^\\p{L}\\p{N}]", "");

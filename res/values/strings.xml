@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Stremio Grabber</string>
-    <string name="delay_helper_summary">Remembers the subtitle delay you set in Stremio</string>
-    <string name="delay_helper_about">When you set a subtitle delay in Stremio, Grabber remembers it for that video and builds it into the subtitles it downloads. To do this, a small helper runs in the background and reads Stremio\'s screen. It doesn\'t look at any other app.</string>
-    <string name="delay_helper_where">Device Preferences › Accessibility › Stremio Grabber</string>
+    <string name="delay_helper_summary">Remembers your subtitle delay and brings you back to Grabber after a video in Stremio</string>
+    <string name="delay_helper_about">A small helper in the background that reads Stremio\'s screen. It also reads MX Player\'s while a video you opened from Grabber is in it, to remember where you left off, and no other app\'s. It remembers the subtitle delay you set in Stremio and builds it into the subtitles Grabber downloads. It also notices when and where you leave a video you opened from Grabber, for Return to Grabber and for resuming it in another player.</string>
+    <string name="helper_steps">1.  Device Preferences\n2.  Accessibility (near the bottom)\n3.  Turn on Stremio Grabber</string>
+    <string name="helper_private">It only reads Stremio\'s screen, and MX Player\'s while it plays a video from Grabber.</string>
+    <string name="resume_steps">1.  Special app access (near the bottom)\n2.  Notification access\n3.  Turn on Stremio Grabber</string>
+    <string name="resume_off_steps">1.  Special app access (near the bottom)\n2.  Notification access\n3.  Turn off Stremio Grabber</string>
+    <string name="resume_private">Grabber never reads your notifications.</string>
 </resources>

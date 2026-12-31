@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The options on the left, and what the highlighted one does on the right. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="@color/bg"
+    android:orientation="vertical"
     android:paddingLeft="56dp"
     android:paddingRight="56dp"
-    android:paddingTop="44dp"
-    android:paddingBottom="24dp">
+    android:paddingTop="26dp">
 
     <TextView
         android:layout_width="wrap_content"
@@ -18,31 +18,153 @@
         android:textStyle="bold"
         android:fontFamily="sans-serif-medium" />
 
-    <Button
-        android:id="@+id/opt_auto_delay"
-        style="@style/TvButton"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="34dp"
-        android:layout_marginEnd="0dp"
-        android:minHeight="66dp"
-        android:minWidth="430dp"
-        android:textAllCaps="false"
-        android:textSize="22sp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginTop="22dp"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
 
-    <TextView
-        android:id="@+id/opt_auto_delay_status"
+    <ScrollView
+        android:layout_width="430dp"
+        android:layout_height="match_parent"
+        android:scrollbars="none">
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:textColor="@color/accent"
-        android:textSize="16sp" />
+        android:orientation="vertical"
+        android:paddingBottom="8dp">
 
-    <TextView
-        android:layout_width="match_parent"
+        <Button
+            android:id="@+id/opt_auto_delay"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="0dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_resume"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_themes"
+            android:text="Themes…"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_order"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_file_names"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_loading_poster"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_players"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:text="Open With players…"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_return"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:text="Return to Grabber…"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+
+        <Button
+            android:id="@+id/opt_ask_again"
+            style="@style/MainButton"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="0dp"
+            android:minHeight="42dp"
+            android:text="Ask again which app External opens"
+            android:textAllCaps="false"
+            android:textSize="19sp" />
+    </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="@string/delay_helper_about"
-        android:textColor="@color/text_muted"
-        android:textSize="16sp" />
+        android:layout_marginLeft="36dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingTop="12dp">
+
+        <TextView
+            android:id="@+id/opt_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:lineSpacingMultiplier="1.15"
+            android:textColor="@color/accent"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/opt_about"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineSpacingMultiplier="1.2"
+            android:textColor="@color/text_secondary"
+            android:textSize="17sp" />
+    </LinearLayout>
+    </LinearLayout>
 </LinearLayout>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- loading_bg, with the glow behind the ring where it is beside a poster. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:type="radial"
+        android:centerX="0.667"
+        android:centerY="0.36"
+        android:gradientRadius="420dp"
+        android:startColor="#FF1E1A3C"
+        android:endColor="#FF090B0F" />
+</shape>

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:id="@+id/ld_page"
+    android:background="@drawable/loading_bg"
+    android:keepScreenOn="true">
+
+    <ImageView
+        android:id="@+id/ld_poster"
+        android:layout_width="254dp"
+        android:layout_height="380dp"
+        android:layout_gravity="center_vertical"
+        android:layout_marginLeft="95dp"
+        android:background="@drawable/poster_shape"
+        android:elevation="12dp"
+        android:foreground="@drawable/poster_frame"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <!-- Placed from the top, so nothing moves when the texts and buttons change. -->
+    <LinearLayout
+        android:id="@+id/ld_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingLeft="80dp"
+        android:paddingRight="80dp"
+        android:paddingTop="92dp">
+
+        <com.stremiograb.LoadingRing
+            android:id="@+id/ld_ring"
+            android:layout_width="180dp"
+            android:layout_height="180dp" />
+
+        <com.stremiograb.FillingTitle
+            android:id="@+id/ld_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:breakStrategy="balanced"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:maxLines="2"
+            android:textColor="@color/text_primary"
+            android:textSize="26sp" />
+
+        <TextView
+            android:id="@+id/ld_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:textColor="@color/text_secondary"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/ld_detail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:minLines="1"
+            android:textColor="@color/text_muted"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:orientation="horizontal"
+            android:paddingLeft="10dp">
+
+            <Button
+                android:id="@+id/ld_keep"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Keep waiting"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/ld_cancel"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Cancel" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

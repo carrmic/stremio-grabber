@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -25,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,7 +45,11 @@ import java.util.concurrent.RejectedExecutionException;
  * list with per-item actions (Pause/Resume/Start now/Cancel/Remove).
  */
 public class MainActivity extends Activity {
+    /** A stand-in from Streams to download, instead of what is playing. */
+    static final String EXTRA_STREAM = "stream";
     private static final int REQ_PICK = 101;
+    private static final int REQ_TITLE = 102;
+    private Runnable afterTitle; // what waits for an answer about which movie or show it is
     private static final String PREFS = "stremiograb";
     private static final String PREF_DEST = "last_dest_dir";
 
@@ -55,6 +61,7 @@ public class MainActivity extends Activity {
     private static final int ACT_QUEUE = 6;
     private static final int ACT_SUBTITLES = 7;
     private static final int ACT_DELAY = 8;
+    private static final int ACT_CLEAR = 9;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -64,11 +71,11 @@ public class MainActivity extends Activity {
 
     private TextView streamFile, streamDetails, streamSource, downloadsEmpty;
     private ProgressBar streamProgress;
-    private Button btnDownload, btnGrant;
+    private Button btnDownload, btnAddStream, btnGrant;
     private ListView downloadList;
     private SharedPreferences prefs;
     private StremioServer.StreamInfo currentStream;
-    /** The video "Download this stream" was pressed for; Now Playing may change meanwhile. */
+    /** The video "Download Video File" was pressed for; Now Playing may change meanwhile. */
     private StremioServer.StreamInfo pickedStream;
     private String lastDownloadState;
     private List<DownloadStore.Item> items = new ArrayList<DownloadStore.Item>();
@@ -85,6 +92,7 @@ public class MainActivity extends Activity {
 
     private void refreshDownloadAlpha() {
         btnDownload.setAlpha(downloadCanRun || btnDownload.isFocused() ? 1f : 0.4f);
+        btnAddStream.setAlpha(downloadCanRun || btnAddStream.isFocused() ? 1f : 0.4f);
     }
 
     private final Runnable pollRunnable = new Runnable() {
@@ -111,6 +119,7 @@ public class MainActivity extends Activity {
         streamProgress = (ProgressBar) findViewById(R.id.stream_progress);
         downloadsEmpty = (TextView) findViewById(R.id.downloads_empty);
         btnDownload = (Button) findViewById(R.id.btn_download);
+        btnAddStream = (Button) findViewById(R.id.btn_add_stream);
         btnGrant = (Button) findViewById(R.id.btn_grant);
         downloadList = (ListView) findViewById(R.id.download_list);
 
@@ -131,30 +140,31 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (currentStream == null) {
-                    Toast.makeText(MainActivity.this, "Nothing is playing in Stremio right now",
+                    Popup.toast(MainActivity.this, "Nothing is playing in Stremio right now",
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
-                DownloadStore.Item existing = DownloadStore.findByHashIdx(MainActivity.this,
-                        currentStream.infoHash, currentStream.fileIdx);
-                if (existing != null) {
-                    if (DownloadStore.STATUS_DOWNLOADING.equals(existing.status)
-                            || DownloadStore.STATUS_QUEUED.equals(existing.status)) {
-                        Toast.makeText(MainActivity.this,
-                                "Already in My Downloads",
-                                Toast.LENGTH_SHORT).show();
-                        return;
+                final StremioServer.StreamInfo si = currentStream;
+                if (isListed(si)) return;
+                whenTitled(si, new Runnable() {
+                    @Override
+                    public void run() {
+                        download(si);
                     }
-                    if (DownloadStore.STATUS_DONE.equals(existing.status)) {
-                        Toast.makeText(MainActivity.this,
-                                "Already downloaded — remove it from My Downloads first",
-                                Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    // paused / error: continue to the folder picker (resume, possibly in a new folder)
+                });
+            }
+        });
+
+        btnAddStream.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (currentStream == null) {
+                    Popup.toast(MainActivity.this, "Nothing is playing in Stremio right now",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    ExternalActivity.addToLibrary(MainActivity.this, currentStream);
+                    whenTitled(currentStream, null);
                 }
-                pickedStream = currentStream;
-                pickFolder();
             }
         });
 
@@ -166,8 +176,93 @@ public class MainActivity extends Activity {
         });
 
         btnDownload.setOnFocusChangeListener(focusAlphaListener);
+        btnAddStream.setOnFocusChangeListener(focusAlphaListener);
         refreshDownloadAlpha();
         refreshDownloadsUi();
+
+        String stream = getIntent().getStringExtra(EXTRA_STREAM);
+        if (stream != null && savedInstanceState == null) {
+            try {
+                download(Streams.read(new File(stream)));
+            } catch (IOException e) {
+                Popup.toast(this, e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /**
+     * Notes what Stremio calls it, and asks which movie or show it is if that isn't clear. Then
+     * goes on with what is to be done after that, if anything, or without waiting for an answer
+     * from the catalogue if it takes too long.
+     */
+    private void whenTitled(final StremioServer.StreamInfo si, final Runnable then) {
+        final Context ctx = getApplicationContext();
+        final AlertDialog busy = then == null ? null : Popup.busy(this, "Checking the title…");
+        if (busy != null) busy.setCancelable(false);
+        final Runnable giveUp = new Runnable() {
+            @Override
+            public void run() {
+                if (busy == null || !busy.isShowing()) return;
+                busy.dismiss();
+                then.run();
+            }
+        };
+        handler.postDelayed(giveUp, 6000);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                StremioTitles.keepIfSure(ctx, si);
+                final StremioTitles.Note note = StremioTitles.find(ctx, si.fileName, si.length);
+                final boolean unsure = PickTitleActivity.isUnsure(ctx, si, note);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        handler.removeCallbacks(giveUp);
+                        if (destroyed || busy != null && !busy.isShowing()) return;
+                        if (busy != null) busy.dismiss();
+                        // Unless something else has been opened in the meantime.
+                        if (unsure && (then != null || hasWindowFocus())) {
+                            afterTitle = then;
+                            startActivityForResult(PickTitleActivity.forNew(MainActivity.this, si,
+                                    note), REQ_TITLE);
+                        } else if (then != null) {
+                            then.run();
+                        }
+                    }
+                });
+            }
+        }, "title").start();
+    }
+
+    private void goOn() {
+        Runnable then = afterTitle;
+        afterTitle = null;
+        if (then != null) then.run();
+    }
+
+    /** Whether it is being downloaded or has been; says so. */
+    private boolean isListed(StremioServer.StreamInfo stream) {
+        DownloadStore.Item existing = DownloadStore.findByHashIdx(this,
+                stream.infoHash, stream.fileIdx);
+        if (existing == null) return false;
+        if (DownloadStore.STATUS_DOWNLOADING.equals(existing.status)
+                || DownloadStore.STATUS_QUEUED.equals(existing.status)) {
+            Popup.toast(this, "Already in My Downloads", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        if (DownloadStore.STATUS_DONE.equals(existing.status)) {
+            Popup.toast(this, "Already downloaded — remove it from My Downloads first",
+                    Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        return false; // paused / error: resume, possibly in a new folder
+    }
+
+    /** Asks where to save a stream, unless it is already in the list. */
+    private void download(StremioServer.StreamInfo stream) {
+        if (isListed(stream)) return;
+        pickedStream = stream;
+        pickFolder();
     }
 
     @Override
@@ -184,7 +279,7 @@ public class MainActivity extends Activity {
 
     private boolean isAppControlFocused() {
         View cf = getCurrentFocus();
-        return cf == btnDownload || cf == btnGrant || cf == downloadList;
+        return cf == btnDownload || cf == btnAddStream || cf == btnGrant || cf == downloadList;
     }
 
     @Override
@@ -238,7 +333,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
-        Toast.makeText(this,
+        Popup.toast(this,
                 "Open Settings → Apps → Special app access → All files access → Stremio Grabber",
                 Toast.LENGTH_LONG).show();
     }
@@ -330,12 +425,12 @@ public class MainActivity extends Activity {
         if (!st.equals(lastDownloadState)) {
             lastDownloadState = st;
             if (DownloadState.DONE.equals(st)) {
-                Toast.makeText(this, "Download complete: " + DownloadState.fileName
+                Popup.toast(this, "Download complete: " + DownloadState.fileName
                                 + (DownloadState.message.isEmpty() ? ""
                                         : " (" + DownloadState.message + ")"),
                         Toast.LENGTH_LONG).show();
             } else if (DownloadState.ERROR.equals(st)) {
-                Toast.makeText(this, "Download failed: " + DownloadState.message,
+                Popup.toast(this, "Download failed: " + DownloadState.message,
                         Toast.LENGTH_LONG).show();
             }
         }
@@ -520,7 +615,7 @@ public class MainActivity extends Activity {
             actions.add("Cancel download…");
             codes.add(ACT_CANCEL);
         } else {
-            actions.add("Play (Open with…)");
+            actions.add("Open with…");
             codes.add(ACT_PLAY);
             if (SubtitleMatcher.isVideo(item.safeName())) {
                 actions.add("Get subtitles…");
@@ -528,10 +623,20 @@ public class MainActivity extends Activity {
                 actions.add("Add subtitle delay…");
                 codes.add(ACT_DELAY);
             }
+            String clear = item.finalFile().isFile()
+                    ? PlayPositions.clearLabel(this, item.finalFile()) : null;
+            if (clear != null) {
+                actions.add(clear);
+                codes.add(ACT_CLEAR);
+            }
             actions.add("Remove from list");
             codes.add(ACT_REMOVE);
         }
-        new AlertDialog.Builder(this)
+        Popup menu = new Popup(this);
+        if (codes.get(0) == ACT_PLAY) {
+            menu.mainFirst(SubtitleMatcher.isVideo(item.safeName()) ? R.drawable.ic_play : 0);
+        }
+        menu
                 .setTitle(item.name)
                 .setItems(actions.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override
@@ -548,7 +653,7 @@ public class MainActivity extends Activity {
                         } else if (code == ACT_PLAY) {
                             File f = item.finalFile();
                             if (!f.isFile()) {
-                                Toast.makeText(MainActivity.this,
+                                Popup.toast(MainActivity.this,
                                         "File not found — it may have been moved or deleted",
                                         Toast.LENGTH_LONG).show();
                             } else {
@@ -560,6 +665,10 @@ public class MainActivity extends Activity {
                             getSubtitles(item);
                         } else if (code == ACT_DELAY) {
                             addDelay(item);
+                        } else if (code == ACT_CLEAR) {
+                            PlayPositions.clear(MainActivity.this, item.finalFile());
+                            Popup.toast(MainActivity.this, "Watched time cleared",
+                                    Toast.LENGTH_SHORT).show();
                         } else if (code == ACT_REMOVE) {
                             confirmRemove(item);
                         }
@@ -572,7 +681,7 @@ public class MainActivity extends Activity {
     private void getSubtitles(final DownloadStore.Item item) {
         File f = item.finalFile();
         if (!f.isFile()) {
-            Toast.makeText(this, "File not found — it may have been moved or deleted",
+            Popup.toast(this, "File not found — it may have been moved or deleted",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -588,7 +697,7 @@ public class MainActivity extends Activity {
     private void addDelay(final DownloadStore.Item item) {
         final File f = item.finalFile();
         if (!f.isFile()) {
-            Toast.makeText(this, "File not found — it may have been moved or deleted",
+            Popup.toast(this, "File not found — it may have been moved or deleted",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -622,21 +731,22 @@ public class MainActivity extends Activity {
                 + " for good, and remove it from the list."
                 + "\nNo — keep the file, just remove it from the list.";
         // Android lays the buttons out as neutral, negative, positive: Yes, No, Cancel.
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new Popup(this).danger(DialogInterface.BUTTON_NEUTRAL)
                 .setTitle("Also delete the file from the drive?")
                 .setMessage(msg)
                 .setNeutralButton("Yes", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         if (!file.delete() && file.exists()) {
-                            Toast.makeText(MainActivity.this,
+                            Popup.toast(MainActivity.this,
                                     "Couldn't delete the file, so it's still in the list",
                                     Toast.LENGTH_LONG).show();
                             return;
                         }
                         for (File f : doomed) f.delete();
+                        Library.remove(MainActivity.this, file);
                         removeFromList(item);
-                        Toast.makeText(MainActivity.this, "File deleted", Toast.LENGTH_SHORT).show();
+                        Popup.toast(MainActivity.this, "File deleted", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("No", new DialogInterface.OnClickListener() {
@@ -678,7 +788,7 @@ public class MainActivity extends Activity {
         DownloadStore.queueForStart(this, item.id, false);
         if (DownloadService.isActive(item.id)) DownloadService.backToQueue(item.id);
         else DownloadService.kickQueue(this);
-        Toast.makeText(this, wait ? "Added to the queue"
+        Popup.toast(this, wait ? "Added to the queue"
                 : "Nothing else is downloading, so it's starting now", Toast.LENGTH_SHORT).show();
         refreshDownloadsUi();
     }
@@ -692,7 +802,7 @@ public class MainActivity extends Activity {
         String active = DownloadState.activeItemId;
         if (DownloadState.isRunning() && active != null) {
             DownloadService.backToQueue(active);
-            Toast.makeText(this, "Switching to " + item.name
+            Popup.toast(this, "Switching to " + item.name
                     + "\nThe other download is back in the queue", Toast.LENGTH_LONG).show();
         } else {
             DownloadService.kickQueue(this);
@@ -707,7 +817,7 @@ public class MainActivity extends Activity {
                 + (partLen > 0 ? " (" + DownloadService.fmtSize2(partLen) + ")" : "")
                 + " from " + dest + " and remove it from My Downloads.\n\n"
                 + "You will not be able to resume it.";
-        new AlertDialog.Builder(this)
+        new Popup(this).danger(DialogInterface.BUTTON_POSITIVE)
                 .setTitle("Cancel download?")
                 .setMessage(msg)
                 .setPositiveButton("Cancel download", new DialogInterface.OnClickListener() {
@@ -735,17 +845,18 @@ public class MainActivity extends Activity {
         refreshDownloadsUi();
     }
 
-    // ------------------------------------------------------------------ Download This Stream
+    // ------------------------------------------------------------------ Download Video File
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_TITLE) goOn(); // picked or skipped, it is saved either way
         if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return;
         final String path = data.getStringExtra(FolderPickerActivity.EXTRA_RESULT_PATH);
         if (path == null) return;
         final StremioServer.StreamInfo stream = pickedStream != null ? pickedStream : currentStream;
         if (stream == null) {
-            Toast.makeText(this, "Nothing is playing in Stremio anymore", Toast.LENGTH_SHORT).show();
+            Popup.toast(this, "Nothing is playing in Stremio anymore", Toast.LENGTH_SHORT).show();
             return;
         }
         prefs.edit().putString(PREF_DEST, path).apply();
@@ -754,7 +865,7 @@ public class MainActivity extends Activity {
             checkFits(stream, path, false);
             return;
         }
-        new AlertDialog.Builder(this)
+        new Popup(this).danger(DialogInterface.BUTTON_POSITIVE)
                 .setTitle("File already exists")
                 .setMessage(target.getName() + " is already in this folder.\n\nOverwrite it?")
                 .setPositiveButton("Overwrite", new DialogInterface.OnClickListener() {
@@ -804,7 +915,7 @@ public class MainActivity extends Activity {
             proceedStart(stream, destDir, overwrite);
             return;
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        AlertDialog.Builder b = new Popup(this)
                 .setTitle("This won't fit")
                 .setMessage(stream.fileName + "\n\n" + problem)
                 .setPositiveButton("Choose another folder", new DialogInterface.OnClickListener() {
@@ -859,7 +970,7 @@ public class MainActivity extends Activity {
         }
         DownloadService.kickQueue(this);
         if (wait) {
-            Toast.makeText(this, "Added to the queue. It will start when the downloads ahead of it "
+            Popup.toast(this, "Added to the queue. It will start when the downloads ahead of it "
                     + "are done.", Toast.LENGTH_LONG).show();
         }
         refreshDownloadsUi();

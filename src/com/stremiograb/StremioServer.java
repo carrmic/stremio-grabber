@@ -45,8 +45,12 @@ public class StremioServer {
         public int peers;
         public double speed; // bytes/sec
         public String url;
+        /** Whether the torrent has other videos that this could be instead. */
+        public boolean guessed;
         /** This video's subtitle files from the same torrent, as "idx\tname". */
         public List<String> subtitles = new ArrayList<String>();
+        /** Where the engine looks for people sharing it, as "tracker:udp://…". */
+        public List<String> sources = new ArrayList<String>();
     }
 
     public static String urlEncodeSegment(String s) {
@@ -170,31 +174,9 @@ public class StremioServer {
         }
         if (bestEng == null) return null;
 
-        JSONArray files = bestEng.getJSONArray("files");
-        List<FileEntry> entries = new ArrayList<FileEntry>();
-        for (int i = 0; i < files.length(); i++) {
-            JSONObject f = files.optJSONObject(i);
-            if (f == null) continue;
-            FileEntry fe = new FileEntry();
-            fe.idx = i;
-            fe.name = f.optString("name", "file " + i);
-            fe.path = f.optString("path", fe.name);
-            fe.length = f.optLong("length", 0);
-            entries.add(fe);
-        }
+        List<FileEntry> entries = filesOf(bestEng);
         if (entries.isEmpty()) return null;
-
-        List<FileEntry> candidates = new ArrayList<FileEntry>();
-        for (FileEntry fe : entries) {
-            if (SubtitleMatcher.isVideo(fe.name)) candidates.add(fe);
-        }
-        if (candidates.isEmpty()) candidates.addAll(entries);
-        Collections.sort(candidates, new Comparator<FileEntry>() {
-            @Override
-            public int compare(FileEntry a, FileEntry b) {
-                return Long.compare(b.length, a.length);
-            }
-        });
+        List<FileEntry> candidates = videosBySize(entries);
 
         int limit = Math.min(candidates.size(), 5);
         List<StreamInfo> infos = new ArrayList<StreamInfo>();
@@ -273,8 +255,86 @@ public class StremioServer {
             previousProgress.putAll(newProg);
         }
 
-        chosen.url = BASE + "/" + bestHash + "/" + chosen.fileIdx + "/"
+        addExtras(chosen, bestEng, entries);
+        return chosen;
+    }
+
+    /**
+     * One particular file of a torrent the engine has open.
+     *
+     * @param which its number in the torrent, or its name; if that isn't there, the largest video
+     * @return null if the engine doesn't have that torrent, or doesn't know its files yet
+     */
+    public static StreamInfo find(String hash, String which) throws Exception {
+        String json = httpGet(BASE + "/" + hash + "/stats.json", 3000).trim();
+        if (!json.startsWith("{")) return null;
+        JSONObject eng = new JSONObject(json);
+        List<FileEntry> entries = filesOf(eng);
+        if (entries.isEmpty()) return null;
+        FileEntry fe = null;
+        for (FileEntry e : entries) {
+            if (which.equals(Integer.toString(e.idx))) fe = e;
+        }
+        for (int i = 0; fe == null && i < entries.size(); i++) {
+            if (which.equals(entries.get(i).name)) fe = entries.get(i);
+        }
+        StreamInfo si = new StreamInfo();
+        if (fe == null) {
+            List<FileEntry> videos = videosBySize(entries);
+            fe = videos.get(0);
+            si.guessed = videos.size() > 1;
+        }
+        si.infoHash = hash;
+        si.fileIdx = fe.idx;
+        si.torrentName = eng.optString("name", fe.name);
+        si.fileName = fe.name;
+        si.filePath = fe.path;
+        si.length = fe.length;
+        addExtras(si, eng, entries);
+        return si;
+    }
+
+    private static List<FileEntry> filesOf(JSONObject eng) {
+        List<FileEntry> entries = new ArrayList<FileEntry>();
+        JSONArray files = eng.optJSONArray("files");
+        for (int i = 0; files != null && i < files.length(); i++) {
+            JSONObject f = files.optJSONObject(i);
+            if (f == null) continue;
+            FileEntry fe = new FileEntry();
+            fe.idx = i;
+            fe.name = f.optString("name", "file " + i);
+            fe.path = f.optString("path", fe.name);
+            fe.length = f.optLong("length", 0);
+            entries.add(fe);
+        }
+        return entries;
+    }
+
+    /** The videos, largest first; everything if there are none. */
+    private static List<FileEntry> videosBySize(List<FileEntry> entries) {
+        List<FileEntry> candidates = new ArrayList<FileEntry>();
+        for (FileEntry fe : entries) {
+            if (SubtitleMatcher.isVideo(fe.name)) candidates.add(fe);
+        }
+        if (candidates.isEmpty()) candidates.addAll(entries);
+        Collections.sort(candidates, new Comparator<FileEntry>() {
+            @Override
+            public int compare(FileEntry a, FileEntry b) {
+                return Long.compare(b.length, a.length);
+            }
+        });
+        return candidates;
+    }
+
+    private static void addExtras(StreamInfo chosen, JSONObject eng, List<FileEntry> entries) {
+        chosen.url = BASE + "/" + chosen.infoHash + "/" + chosen.fileIdx + "/"
                 + urlEncodeSegment(chosen.fileName);
+        JSONObject opts = eng.optJSONObject("opts");
+        JSONObject search = opts == null ? null : opts.optJSONObject("peerSearch");
+        JSONArray from = search == null ? null : search.optJSONArray("sources");
+        for (int i = 0; from != null && i < from.length(); i++) {
+            chosen.sources.add(from.optString(i));
+        }
         // Collect the subtitle files that go with this video. A series pack carries
         // subtitles for every episode, so only this episode's are kept.
         List<String> allPaths = new ArrayList<String>();
@@ -285,7 +345,6 @@ public class StremioServer {
                 chosen.subtitles.add(fe.idx + "\t" + fe.name);
             }
         }
-        return chosen;
     }
 
     @SuppressWarnings("unused")

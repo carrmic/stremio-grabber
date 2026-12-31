@@ -1,7 +1,6 @@
 package com.stremiograb;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -37,7 +36,7 @@ final class SubtitleDelayDialog {
             if (SubtitleDelay.canAdjust(f.getName())) subs.add(f);
         }
         if (subs.isEmpty()) {
-            new AlertDialog.Builder(activity)
+            new Popup(activity)
                     .setTitle("No subtitle file yet")
                     .setMessage("There's no .srt or .vtt file next to this video. Choose Get "
                             + "subtitles first, then add the delay.")
@@ -48,7 +47,7 @@ final class SubtitleDelayDialog {
         } else {
             String[] names = new String[subs.size()];
             for (int i = 0; i < names.length; i++) names[i] = subs.get(i).getName();
-            new AlertDialog.Builder(activity)
+            new Popup(activity).alignLeft()
                     .setTitle("Which subtitle file?")
                     .setItems(names, new DialogInterface.OnClickListener() {
                         @Override
@@ -76,7 +75,7 @@ final class SubtitleDelayDialog {
     private void show(final File sub, final File video) {
         final long had = SubtitleDelay.current(activity, sub);
         final Long stremio = video == null ? null
-                : StremioDelays.get(activity, video.getName(), video.length());
+                : StremioDelays.get(activity, video.getName(), Streams.sizeOf(video));
         ms = had;
 
         View v = LayoutInflater.from(activity).inflate(R.layout.dialog_delay, null);
@@ -114,7 +113,7 @@ final class SubtitleDelayDialog {
         }
         set(had);
 
-        new AlertDialog.Builder(activity)
+        new Popup(activity)
                 .setTitle("Subtitle delay")
                 .setView(v)
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
@@ -148,7 +147,7 @@ final class SubtitleDelayDialog {
                 activity.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(activity, failed != null
+                        Popup.toast(activity, failed != null
                                 ? "Couldn't change the delay: " + failed
                                 : want == 0 ? "Subtitles are back to their original timing"
                                 : "Subtitle delay is now " + SubtitleDelay.label(want),

@@ -30,27 +30,29 @@
         android:singleLine="true"
         android:ellipsize="middle" />
 
-    <ListView
+    <GridView
         android:id="@+id/ow_list"
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:layout_marginTop="12dp"
         android:layout_weight="1"
-        android:layout_marginTop="10dp"
-        android:divider="@android:color/transparent"
-        android:dividerHeight="3dp"
-        android:listSelector="@drawable/list_selector"
-        android:drawSelectorOnTop="false"
-        android:paddingTop="2dp"
-        android:paddingBottom="2dp"
         android:clipToPadding="false"
         android:focusableInTouchMode="true"
-        android:scrollbars="none" />
+        android:horizontalSpacing="18dp"
+        android:listSelector="@android:color/transparent"
+        android:numColumns="3"
+        android:paddingBottom="4dp"
+        android:paddingTop="4dp"
+        android:scrollbars="none"
+        android:stretchMode="columnWidth"
+        android:verticalSpacing="18dp" />
 
     <TextView
+        android:id="@+id/ow_hint"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="Pick an app each time — nothing is saved as a default. Stremio plays the file in its own built-in player; other apps open it directly."
+        android:text="Pressing OK on a video opens it in the player you used last, remembered separately for video files and streams. Hold OK on it to get back here."
         android:textColor="@color/text_muted"
         android:textSize="11sp" />
 </LinearLayout>

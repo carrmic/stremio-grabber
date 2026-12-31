@@ -6,7 +6,17 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
 import android.graphics.Color;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +27,7 @@ import android.provider.Settings;
 import android.system.Os;
 import android.system.OsConstants;
 import android.view.KeyEvent;
+import android.util.LruCache;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -26,16 +37,20 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * In-app folder browser for Android TV: lets the user pick any folder on internal storage
@@ -46,14 +61,24 @@ public class FolderPickerActivity extends Activity {
     public static final String EXTRA_RESULT_PATH = "path";
     public static final String EXTRA_MODE = "mode";
     public static final String MODE_BROWSE = "browse";
+    /** Browse, but listing the downloaded videos from every folder instead of one folder. */
+    public static final String MODE_LIBRARY = "library";
+    /** Browse, but only for a picture, which is the result. */
+    public static final String MODE_IMAGE = "image";
     private static final String PREFS = "stremiograb";
     private static final String PREF_DEST = "last_dest_dir";
     private static final String PREF_BROWSE_DIR = "last_browse_dir";
+    private static final String PREF_IMAGE_DIR = "last_image_dir";
 
     private static class Row {
         static final int ROOT = 0, UP = 1, DIR = 2, INFO = 3, FILE = 4;
         final int type;
         final File dir; // directory, or the file itself for FILE rows
+        String detail; // small text under the name
+        boolean unavailable; // a library video whose drive is unplugged
+        Library.Video video; // only in the library
+        long left, length; // where it was left and how long it is, if both are known
+        boolean finished; // watched to the end
 
         Row(int type, File dir) {
             this.type = type;
@@ -65,6 +90,16 @@ public class FolderPickerActivity extends Activity {
     private TextView pathView, freeView, titleView, hintView;
     private Button btnSelect, btnUp, btnNew, btnGrant;
     private boolean browseMode = false;
+    private boolean libraryMode = false; // always with browseMode
+    private boolean imageMode = false; // always with browseMode
+    private volatile int previewing;
+    private final ExecutorService previews = Executors.newSingleThreadExecutor();
+    private final LruCache<String, Bitmap> posters = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap b) {
+            return b.getByteCount();
+        }
+    };
     private View pickerView, grantView;
     private final List<Row> rows = new ArrayList<Row>();
     private ArrayAdapter<String> adapter;
@@ -94,13 +129,50 @@ public class FolderPickerActivity extends Activity {
         grantView = findViewById(R.id.grant_view);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
-        browseMode = MODE_BROWSE.equals(getIntent().getStringExtra(EXTRA_MODE));
+        libraryMode = MODE_LIBRARY.equals(getIntent().getStringExtra(EXTRA_MODE));
+        imageMode = MODE_IMAGE.equals(getIntent().getStringExtra(EXTRA_MODE));
+        browseMode = libraryMode || imageMode || MODE_BROWSE.equals(getIntent().getStringExtra(EXTRA_MODE));
         hintView.setText("Up/down to move · OK opens a folder · Right jumps to the buttons · Back closes · Go up with UP or the Up row");
         if (browseMode) {
             titleView.setText("Open a file");
-            hintView.setText("OK opens a folder or file · Hold OK for subtitles or delete · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
+            hintView.setText("OK opens a folder or file · Hold OK for other players, subtitles or delete · Right jumps to UP · Back closes the browser · Go up with UP or the Up row");
             btnNew.setVisibility(View.GONE);
             btnSelect.setVisibility(View.GONE);
+        }
+        if (imageMode) {
+            titleView.setText(imageTitle());
+            hintView.setText("OK opens a folder or picks an image · Right jumps to UP · Back returns · Go up with UP or the Up row");
+            findViewById(R.id.image_preview).setVisibility(View.VISIBLE);
+            freeView.setVisibility(View.INVISIBLE);
+            list.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override
+                public void onItemSelected(AdapterView<?> p, View v, int position, long id) {
+                    previewImage(position);
+                }
+
+                @Override
+                public void onNothingSelected(AdapterView<?> p) {
+                    previewImage(-1);
+                }
+            });
+        }
+        if (libraryMode) {
+            titleView.setText("Library");
+            hintView.setText("Hold OK for options");
+            btnUp.setVisibility(View.GONE);
+            btnUp.setEnabled(false);
+            freeView.setVisibility(View.GONE); // leaves room for another row
+            // The panel beside the list is about whichever video is highlighted.
+            list.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override
+                public void onItemSelected(AdapterView<?> p, View v, int position, long id) {
+                    showDetails(position);
+                }
+
+                @Override
+                public void onNothingSelected(AdapterView<?> p) {
+                }
+            });
         }
 
         adapter = new ArrayAdapter<String>(this, R.layout.item_row, new ArrayList<String>()) {
@@ -110,20 +182,47 @@ public class FolderPickerActivity extends Activity {
                     convertView = getLayoutInflater().inflate(R.layout.item_row, parent, false);
                 }
                 TextView tv = (TextView) convertView.findViewById(R.id.row_text);
-                tv.setText(getItem(position));
+                String text = getItem(position);
+                tv.setText(text);
                 ImageView icon = (ImageView) convertView.findViewById(R.id.row_icon);
                 int colorRes = R.color.text_primary;
                 int iconRes = 0;
+                String detail = null;
                 if (position >= 0 && position < rows.size()) {
                     Row r = rows.get(position);
                     // Files can only be opened when browsing; the folder picker dims them.
-                    if (r.type == Row.INFO || (r.type == Row.FILE && !browseMode)) {
+                    if (r.type == Row.INFO || (r.type == Row.FILE && !browseMode)
+                            || r.unavailable) {
                         colorRes = R.color.text_muted;
                     }
                     iconRes = iconFor(r);
+                    detail = r.detail;
                 }
+                TextView small = (TextView) convertView.findViewById(R.id.row_detail);
+                small.setText(markStream(detail));
+                small.setVisibility(detail == null ? View.GONE : View.VISIBLE);
                 tv.setTextColor(getContext().getResources().getColor(colorRes));
-                icon.setImageResource(iconRes);
+                Row w = position >= 0 && position < rows.size() ? rows.get(position) : null;
+                boolean watched = w != null && (w.finished || w.length > 0);
+                View bar = convertView.findViewById(R.id.row_watched);
+                bar.setVisibility(watched ? View.VISIBLE : View.GONE);
+                // Without the small text in between, it would touch the name.
+                bar.setPadding(0, detail != null ? 0
+                        : Math.round(5 * getResources().getDisplayMetrics().density), 0, 0);
+                // Makes room for the bar, so that these rows are no taller than the others.
+                tv.setIncludeFontPadding(!watched);
+                small.setIncludeFontPadding(!watched);
+                if (watched) {
+                    ((ProgressBar) convertView.findViewById(R.id.row_bar))
+                            .setProgress(w.finished ? 1000 : (int) (1000 * w.left / w.length));
+                    ((TextView) convertView.findViewById(R.id.row_time)).setText(w.finished ? "Watched"
+                            : PlayPositions.clock(w.left) + " / " + PlayPositions.clock(w.length));
+                }
+                Bitmap poster = libraryMode && position >= 0 && position < rows.size()
+                        ? posterOf(rows.get(position)) : null;
+                if (poster != null) icon.setImageBitmap(poster);
+                else icon.setImageResource(iconRes);
+                if (libraryMode) sizeForPoster(icon, poster != null);
                 icon.setVisibility(iconRes == 0 ? View.GONE : View.VISIBLE);
                 icon.setAlpha(colorRes == R.color.text_muted ? 0.6f : 1f);
                 return convertView;
@@ -137,6 +236,11 @@ public class FolderPickerActivity extends Activity {
                 if (position < 0 || position >= rows.size()) return;
                 Row r = rows.get(position);
                 if (r.type == Row.INFO) return;
+                if (r.unavailable) {
+                    Popup.toast(FolderPickerActivity.this,
+                            "Plug in its drive to play this", Toast.LENGTH_LONG).show();
+                    return;
+                }
                 if (r.type == Row.UP) {
                     if (r.dir == null) showRoots();
                     else enterDir(r.dir);
@@ -146,13 +250,19 @@ public class FolderPickerActivity extends Activity {
                 } else if (r.type == Row.DIR && r.dir != null) {
                     enterDir(r.dir);
                 } else if (r.type == Row.FILE && r.dir != null && browseMode) {
-                    openFile(r.dir);
+                    if (imageMode) {
+                        setResult(RESULT_OK, new Intent().putExtra(EXTRA_RESULT_PATH,
+                                r.dir.getAbsolutePath()));
+                        finish();
+                    } else {
+                        openFile(r.dir, true);
+                    }
                 }
                 // In the download-folder picker, FILE rows are informational only.
             }
         });
 
-        if (browseMode) {
+        if (browseMode && !imageMode) {
             // Holding OK on a file or folder opens its options.
             list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
                 @Override
@@ -161,7 +271,8 @@ public class FolderPickerActivity extends Activity {
                     if (position < 0 || position >= rows.size()) return false;
                     Row r = rows.get(position);
                     if (r.dir == null) return false;
-                    if (r.type == Row.FILE) openFileMenu(r.dir);
+                    if (r.unavailable) openUnavailableMenu(r.dir);
+                    else if (r.type == Row.FILE) openFileMenu(r.dir);
                     else if (r.type == Row.DIR) openFolderMenu(r.dir);
                     else return false;
                     return true;
@@ -238,6 +349,37 @@ public class FolderPickerActivity extends Activity {
         });
     }
 
+    private Bitmap posterOf(Row r) {
+        File file = r.video == null ? null : r.video.poster;
+        if (file == null) return null;
+        // A video gets another poster in the same file when another title is picked for it.
+        String key = file.getName() + " " + file.lastModified() + " " + file.length();
+        Bitmap b = posters.get(key);
+        if (b == null) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            b = BitmapFactory.decodeFile(file.getPath(), o);
+            if (b != null) {
+                b.setHasMipMap(true); // smoother as the list's small pictures
+                posters.put(key, b);
+            }
+        }
+        return b;
+    }
+
+    /** Library rows leave room for a poster, so the ones without line up with the rest. */
+    private void sizeForPoster(ImageView icon, boolean hasPoster) {
+        float dp = getResources().getDisplayMetrics().density;
+        ViewGroup.LayoutParams p = icon.getLayoutParams();
+        p.width = Math.round(30 * dp);
+        p.height = Math.round(45 * dp);
+        icon.setLayoutParams(p);
+        int pad = hasPoster ? 0 : Math.round(3 * dp);
+        icon.setPadding(pad, pad, pad, pad);
+        icon.setScaleType(hasPoster ? ImageView.ScaleType.CENTER_CROP
+                : ImageView.ScaleType.FIT_CENTER);
+    }
+
     private int iconFor(Row r) {
         switch (r.type) {
             case Row.ROOT:
@@ -266,19 +408,59 @@ public class FolderPickerActivity extends Activity {
         }
     }
 
+    private final Runnable reload = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (libraryMode) reloadInPlace();
+            else refreshWatched();
+        }
+    };
+
+    /** Where a video was left in Stremio can arrive just after this screen is back. */
+    private final SharedPreferences.OnSharedPreferenceChangeListener leftOff =
+            new SharedPreferences.OnSharedPreferenceChangeListener() {
+                @Override
+                public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+                    list.removeCallbacks(reload); // several can come at once
+                    list.post(reload);
+                }
+            };
+
+    @Override
+    protected void onPause() {
+        if (showsWatched()) PlayPositions.listen(this, leftOff, false);
+        super.onPause();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (showsWatched()) PlayPositions.listen(this, leftOff, true);
         if (hasFileAccess()) {
             grantView.setVisibility(View.GONE);
             pickerView.setVisibility(View.VISIBLE);
-            if (!initialized) {
+            if (libraryMode) {
+                reloadInPlace();
+                Library.lookUpMissing(this, new Runnable() {
+                    @Override
+                    public void run() {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing() && !isDestroyed()) reloadInPlace();
+                            }
+                        });
+                    }
+                });
+            } else if (!initialized) {
                 initialized = true;
                 buildRoots();
                 String last;
                 if (browseMode) {
                     // Browse files has its own memory of the last place it was used.
-                    String lb = prefs.getString(PREF_BROWSE_DIR, null);
+                    String lb = prefs.getString(imageMode ? PREF_IMAGE_DIR : PREF_BROWSE_DIR,
+                            imageMode ? "" : null);
                     if (lb == null) {
                         // First time browsing: start at the latest download destination.
                         last = latestDownloadDir();
@@ -306,6 +488,8 @@ public class FolderPickerActivity extends Activity {
                 } else {
                     showRoots();
                 }
+            } else if (showsWatched()) {
+                refreshWatched(); // back from a player
             }
         } else {
             initialized = false;
@@ -351,7 +535,7 @@ public class FolderPickerActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
-        Toast.makeText(this, "Open Settings → Apps → Special app access → All files access",
+        Popup.toast(this, "Open Settings → Apps → Special app access → All files access",
                 Toast.LENGTH_LONG).show();
     }
 
@@ -466,7 +650,7 @@ public class FolderPickerActivity extends Activity {
         currentRoot = null;
         if (browseMode) {
             // Remember that Browse files was left at the drive list.
-            prefs.edit().putString(PREF_BROWSE_DIR, "").apply();
+            prefs.edit().putString(imageMode ? PREF_IMAGE_DIR : PREF_BROWSE_DIR, "").apply();
         }
         rows.clear();
         List<String> labels = new ArrayList<String>();
@@ -494,7 +678,8 @@ public class FolderPickerActivity extends Activity {
         currentDir = dir;
         if (currentRoot == null) currentRoot = dir;
         if (browseMode) {
-            prefs.edit().putString(PREF_BROWSE_DIR, dir.getAbsolutePath()).apply();
+            prefs.edit().putString(imageMode ? PREF_IMAGE_DIR : PREF_BROWSE_DIR,
+                    dir.getAbsolutePath()).apply();
         }
         rows.clear();
         List<String> labels = new ArrayList<String>();
@@ -507,7 +692,7 @@ public class FolderPickerActivity extends Activity {
             labels.add("Storage locations");
         }
 
-        if (browseMode) SubtitleFinder.adoptLegacyInFolder(dir);
+        if (browseMode && !imageMode) SubtitleFinder.adoptLegacyInFolder(dir);
         File[] fs = dir.listFiles();
         List<File> dirs = new ArrayList<File>();
         List<File> files = new ArrayList<File>();
@@ -515,7 +700,9 @@ public class FolderPickerActivity extends Activity {
             for (File f : fs) {
                 if (f.getName().startsWith(".")) continue;
                 if (f.isDirectory()) dirs.add(f);
-                else if (f.isFile()) files.add(f);
+                else if (f.isFile() && (!imageMode || HomeImages.isPicture(f.getName()))) {
+                    files.add(f);
+                }
             }
         }
         Collections.sort(dirs, new Comparator<File>() {
@@ -537,7 +724,9 @@ public class FolderPickerActivity extends Activity {
         }
         // ...then files, dimmed and informational only (with size; .part flagged).
         for (File f : files) {
-            rows.add(new Row(Row.FILE, f));
+            Row r = new Row(Row.FILE, f);
+            if (showsWatched()) addWatched(r);
+            rows.add(r);
             String extra = f.getName().toLowerCase().endsWith(".part")
                     ? "   •   partial download" : "";
             labels.add(f.getName() + "   —   "
@@ -548,7 +737,8 @@ public class FolderPickerActivity extends Activity {
             labels.add("Can't read this folder — file access may be missing.");
         } else if (dirs.isEmpty() && files.isEmpty()) {
             rows.add(new Row(Row.INFO, null));
-            labels.add("(Empty folder — you can download right here)");
+            labels.add(imageMode ? "No images or folders here"
+                    : "(Empty folder — you can download right here)");
         }
 
         setLabels(labels);
@@ -558,6 +748,158 @@ public class FolderPickerActivity extends Activity {
         btnUp.setEnabled(true);
         btnNew.setEnabled(true);
         list.requestFocus();
+    }
+
+    /** Not when picking a picture or a folder to download to. */
+    private boolean showsWatched() {
+        return browseMode && !imageMode;
+    }
+
+    private void addWatched(Row r) {
+        if (!libraryMode && !SubtitleMatcher.isVideo(r.dir.getName())) return;
+        long[] watched = PlayPositions.watched(this, r.dir);
+        r.left = watched[0];
+        r.length = watched[1];
+        r.finished = watched[2] != 0;
+    }
+
+    /** Only the times: the folder isn't read again, and the list stays where it is. */
+    private void refreshWatched() {
+        for (Row r : rows) {
+            if (r.type == Row.FILE) addWatched(r);
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    private void showLibrary() {
+        rows.clear();
+        List<String> labels = new ArrayList<String>();
+        for (Library.Video v : Library.list(this)) {
+            Row r = new Row(Row.FILE, v.file);
+            r.unavailable = !v.available;
+            r.video = v;
+            addWatched(r);
+            r.detail = v.where + "   •   " + (v.available
+                    ? DownloadService.fmtSize2(Streams.sizeOf(v.file)) : "drive not connected");
+            rows.add(r);
+            labels.add(v.title);
+        }
+        pathView.setText(rows.isEmpty() ? "" : plural(rows.size(), "video"));
+        if (rows.isEmpty()) {
+            rows.add(new Row(Row.INFO, null));
+            labels.add("Nothing here yet. Videos you download and streams you add show up here.");
+        }
+        setLabels(labels);
+        list.requestFocus();
+    }
+
+    private void showDetails(int position) {
+        Row r = position >= 0 && position < rows.size() ? rows.get(position) : null;
+        View panel = findViewById(R.id.details);
+        if (r == null || r.video == null) {
+            panel.setVisibility(View.GONE);
+            return;
+        }
+        panel.setVisibility(View.VISIBLE);
+        Library.Video v = r.video;
+        Bitmap poster = posterOf(r);
+        ImageView picture = (ImageView) findViewById(R.id.details_poster);
+        picture.setImageBitmap(poster);
+        picture.setVisibility(poster == null ? View.GONE : View.VISIBLE);
+
+        StringBuilder facts = new StringBuilder();
+        String length = v.details.optString("runtime"), quality = PlayPositions.quality(this, v.file);
+        String both = length.isEmpty() || quality.isEmpty() ? length + quality
+                : length + "  •  " + quality;
+        for (String f : new String[]{both,
+                v.details.has("rating") ? "IMDb " + v.details.optString("rating") : "",
+                v.details.optString("genres")}) {
+            if (!f.isEmpty()) facts.append(facts.length() == 0 ? "" : "\n").append(f);
+        }
+        String about = v.details.optString("about");
+        if (about.isEmpty()) about = v.file.getName() + "\n\n" + r.detail;
+        setOrHide(R.id.details_title, Library.titleOf(v));
+        setOrHide(R.id.details_episode, v.details.optString("episode"));
+        setOrHide(R.id.details_facts, facts.toString());
+        setOrHide(R.id.details_about, about);
+    }
+
+    /** With the supported types after it, smaller. */
+    private CharSequence imageTitle() {
+        String title = "Browse for an image";
+        SpannableString s = new SpannableString(title + "    "
+                + TextUtils.join(", ", HomeImages.types()));
+        int from = title.length(), to = s.length(), how = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+        s.setSpan(new AbsoluteSizeSpan(16, true), from, to, how);
+        s.setSpan(new TypefaceSpan("sans-serif"), from, to, how);
+        s.setSpan(new ForegroundColorSpan(getResources().getColor(R.color.text_secondary)),
+                from, to, how);
+        return s;
+    }
+
+    /** The highlighted picture, beside the list. */
+    private void previewImage(int position) {
+        final int id = ++previewing;
+        final Row r = position >= 0 && position < rows.size() ? rows.get(position) : null;
+        final ImageView preview = (ImageView) findViewById(R.id.image_preview);
+        if (r == null || r.type != Row.FILE) {
+            preview.setImageBitmap(null);
+            return;
+        }
+        previews.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (id != previewing) return; // moved on already
+                final Bitmap b = HomeImages.decode(FolderPickerActivity.this,
+                        new HomeImages.Image("", r.dir, 0), 480, 480);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (id == previewing) preview.setImageBitmap(b);
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        previews.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void setOrHide(int id, CharSequence text) {
+        TextView t = (TextView) findViewById(id);
+        t.setText(text);
+        t.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    /** Colors "Streams" in "Streams from the internet", to tell it from others' folders. */
+    private CharSequence markStream(String detail) {
+        if (detail == null || !detail.startsWith(Library.STREAMS)) return detail;
+        SpannableString s = new SpannableString(detail);
+        int end = Library.STREAMS.indexOf(' ');
+        s.setSpan(new ForegroundColorSpan(getResources().getColor(R.color.stream_line)),
+                0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.setSpan(new StyleSpan(Typeface.BOLD), 0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return s;
+    }
+
+    /** All that can be done with a video while its drive is unplugged. */
+    private void openUnavailableMenu(final File file) {
+        new Popup(this).danger(DialogInterface.BUTTON_NEGATIVE)
+                .setTitle(file.getName())
+                .setMessage("Its drive isn't connected.")
+                .setNegativeButton("Remove from library", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        Library.remove(FolderPickerActivity.this, file);
+                        reloadInPlace();
+                    }
+                })
+                .setPositiveButton("Close", null)
+                .show()
+                .getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
     }
 
     private void navigateUp() {
@@ -586,12 +928,15 @@ public class FolderPickerActivity extends Activity {
         super.onBackPressed();
     }
 
-    /** Opens a file, first warning if it's a download that hasn't finished. */
-    private void openFile(final File file) {
+    /**
+     * Opens a file, first warning if it's a download that hasn't finished. Straight is without
+     * asking which player, for videos.
+     */
+    private void openFile(final File file, final boolean straight) {
         if (file == null || !file.isFile()) return;
         String name = file.getName().toLowerCase();
         if (!name.endsWith(".part") && !name.endsWith(".moving")) {
-            openWith(file);
+            openWith(file, straight);
             return;
         }
         long size = 0;
@@ -610,13 +955,13 @@ public class FolderPickerActivity extends Activity {
                 : "Only the first " + have + " is here")
                 + ", so it will freeze or stop partway through."
                 + (active ? "" : "\n\nTo get the rest, resume it in Stream Grabber.");
-        new AlertDialog.Builder(this)
+        new Popup(this)
                 .setTitle(active ? "This is still downloading" : "This download isn't finished")
                 .setMessage(msg)
                 .setNegativeButton("Play anyway", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        openWith(file);
+                        openWith(file, straight);
                     }
                 })
                 .setPositiveButton("Cancel", null)
@@ -624,33 +969,104 @@ public class FolderPickerActivity extends Activity {
                 .getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
     }
 
-    /** Opens our own "Open with" chooser (Stremio first, then registered player apps). */
-    private void openWith(File file) {
+    /** Opens our own "Open with" chooser, or the first player if straight. */
+    private void openWith(File file, boolean straight) {
         Intent i = new Intent(this, OpenWithActivity.class);
         i.putExtra(OpenWithActivity.EXTRA_FILE, file.getAbsolutePath());
+        i.putExtra(OpenWithActivity.EXTRA_STRAIGHT, straight);
         startActivity(i);
     }
 
-    private void openFileMenu(final File file) {
-        final boolean video = SubtitleMatcher.isVideo(file.getName());
-        final boolean subtitle = SubtitleDelay.canAdjust(file.getName());
-        final String[] actions = video
-                ? new String[]{"Open with…", "Get subtitles…", "Add subtitle delay…", "Delete file…"}
-                : subtitle ? new String[]{"Open with…", "Add subtitle delay…", "Delete file…"}
-                : new String[]{"Open with…", "Delete file…"};
-        new AlertDialog.Builder(this)
+    /** With the option to forget where the video was left before the last one, if it has that. */
+    private static String[] withClear(String[] actions, String clear) {
+        if (clear == null) return actions;
+        List<String> all = new ArrayList<String>(Arrays.asList(actions));
+        all.add(actions.length - 1, clear);
+        return all.toArray(new String[0]);
+    }
+
+    private void clearWatched(File file) {
+        PlayPositions.clear(this, file);
+        Popup.toast(this, "Watched time cleared", Toast.LENGTH_SHORT).show();
+    }
+
+    private void openStreamMenu(final File file) {
+        final String clear = PlayPositions.clearLabel(this, file);
+        final String[] actions = withClear(new String[]{"Open with…", "Get subtitles…",
+                "Add subtitle delay…", "Download Video File", "Pick the right title…",
+                "Remove stream…"}, clear);
+        new Popup(this).mainFirst(R.drawable.ic_play)
                 .setTitle(file.getName())
                 .setItems(actions, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) openFile(file);
+                        if (which == 0) openFile(file, false);
+                        else if (which == 1) getSubtitles(file);
+                        else if (which == 2) addDelay(file);
+                        else if (which == 3) {
+                            startActivity(new Intent(FolderPickerActivity.this, MainActivity.class)
+                                    .putExtra(MainActivity.EXTRA_STREAM, file.getPath()));
+                        } else if (which == 4) pickTitle(file);
+                        else if (which < actions.length - 1) clearWatched(file);
+                        else confirmRemoveStream(file);
+                    }
+                })
+                .show();
+    }
+
+    private void confirmRemoveStream(final File file) {
+        new Popup(this).danger(DialogInterface.BUTTON_NEGATIVE)
+                .setTitle("Remove this stream?")
+                .setMessage(file.getName() + "\n\nIt will be taken out of your Library, with any "
+                        + "subtitles saved for it. Downloaded videos aren't touched.")
+                .setNegativeButton("Remove", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        Library.remove(FolderPickerActivity.this, file);
+                        Popup.toast(FolderPickerActivity.this, "Stream removed",
+                                Toast.LENGTH_SHORT).show();
+                        reloadInPlace();
+                    }
+                })
+                .setPositiveButton("Cancel", null)
+                .show()
+                // Start on Cancel so an extra OK press can't remove anything.
+                .getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private void openFileMenu(final File file) {
+        if (Streams.is(file)) {
+            openStreamMenu(file);
+            return;
+        }
+        final boolean video = SubtitleMatcher.isVideo(file.getName());
+        final boolean subtitle = SubtitleDelay.canAdjust(file.getName());
+        final String clear = video ? PlayPositions.clearLabel(this, file) : null;
+        final String[] actions = withClear(video && libraryMode
+                ? new String[]{"Open with…", "Get subtitles…", "Add subtitle delay…",
+                        "Pick the right title…", "Delete file…"}
+                : video ? new String[]{"Open with…", "Get subtitles…", "Add subtitle delay…", "Delete file…"}
+                : subtitle ? new String[]{"Open with…", "Add subtitle delay…", "Delete file…"}
+                : new String[]{"Open with…", "Delete file…"}, clear);
+        new Popup(this).mainFirst(video ? R.drawable.ic_play : 0)
+                .setTitle(file.getName())
+                .setItems(actions, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) openFile(file, false);
+                        else if (clear != null && which == actions.length - 2) clearWatched(file);
                         else if (video && which == 1) getSubtitles(file);
+                        else if (libraryMode && which == 3) pickTitle(file);
                         else if (which < actions.length - 1) addDelay(file);
                         else confirmDelete(file);
                     }
                 })
-                .setNegativeButton("Close", null)
                 .show();
+    }
+
+    /** The library is updated once this screen is back, see onResume. */
+    private void pickTitle(File file) {
+        startActivity(PickTitleActivity.forLibrary(this, file));
     }
 
     private void getSubtitles(final File file) {
@@ -684,23 +1100,34 @@ public class FolderPickerActivity extends Activity {
             if (DownloadStore.STATUS_DONE.equals(it.status)
                     || !canonical(it.savedPart()).equals(canonical(file))) continue;
             if (DownloadService.isActive(it.id)) {
-                Toast.makeText(this, "This file is still downloading. Cancel it in Stream Grabber.",
+                Popup.toast(this, "This file is still downloading. Cancel it in Stream Grabber.",
                         Toast.LENGTH_LONG).show();
                 return;
             }
             partial = true;
         }
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        // A library lists only videos, so subtitles left behind there would never be seen.
+        final List<File> doomed = new ArrayList<File>();
+        doomed.add(file);
+        if (libraryMode) {
+            for (File sub : SubtitleMatcher.findSidecars(file)) {
+                if (SubtitleMatcher.isNamedAfter(sub.getName(), file.getName())) doomed.add(sub);
+            }
+        }
+        int subs = doomed.size() - 1;
+        AlertDialog dialog = new Popup(this).danger(DialogInterface.BUTTON_NEGATIVE)
                 .setTitle("Delete this file?")
                 .setMessage(file.getName() + "\n" + DownloadService.fmtSize2(file.length())
                         + "  •  " + StorageLabels.prettyPath(this, file.getParent())
-                        + "\n\nIt will be deleted for good. This can't be undone."
+                        + (subs == 0 ? "\n\nIt" : "\n\nIt and its "
+                                + (subs == 1 ? "subtitle file" : subs + " subtitle files"))
+                        + " will be deleted for good. This can't be undone."
                         + (partial ? "\n\nIt's an unfinished download, so resuming it would start"
                                 + " over from the beginning." : ""))
                 .setNegativeButton("Delete", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        deleteFile(file);
+                        deleteFile(file, doomed);
                     }
                 })
                 .setPositiveButton("Cancel", null)
@@ -709,23 +1136,45 @@ public class FolderPickerActivity extends Activity {
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).requestFocus();
     }
 
-    private void deleteFile(File file) {
+    /** Deletes the file first; the rest (its subtitles) only go if that worked. */
+    private void deleteFile(File file, List<File> doomed) {
         boolean gone = file.delete() || !file.exists();
-        Toast.makeText(this, gone ? "File deleted" : "Couldn't delete the file",
+        if (gone) {
+            for (File f : doomed) f.delete();
+            Library.remove(this, file);
+        }
+        Popup.toast(this, gone ? "File deleted" : "Couldn't delete the file",
                 Toast.LENGTH_SHORT).show();
         if (gone) reloadInPlace();
     }
 
     /** Re-reads the current folder, staying at the same place in the list. */
     private void reloadInPlace() {
-        if (currentDir == null) return;
+        if (currentDir == null && !libraryMode) return;
         int position = list.getSelectedItemPosition();
-        enterDir(currentDir);
-        if (position > 0) list.setSelection(Math.min(position, rows.size() - 1));
+        if (libraryMode) {
+            // Titles arriving can change the order, so stay on the same video.
+            File on = position >= 0 && position < rows.size() ? rows.get(position).dir : null;
+            View selected = list.getSelectedView();
+            int top = selected == null ? 0 : selected.getTop() - list.getListPaddingTop();
+            showLibrary();
+            for (int i = 0; on != null && i < rows.size(); i++) {
+                if (on.equals(rows.get(i).dir)) {
+                    list.setSelectionFromTop(i, top);
+                    showDetails(i); // the same row, but it may have new details
+                    return;
+                }
+            }
+        } else {
+            enterDir(currentDir);
+        }
+        position = Math.max(0, Math.min(position, rows.size() - 1));
+        if (position > 0) list.setSelection(position);
+        if (libraryMode) showDetails(position);
     }
 
     private void openFolderMenu(final File dir) {
-        new AlertDialog.Builder(this)
+        new Popup(this)
                 .setTitle(dir.getName())
                 .setItems(new String[]{"Open", "Delete folder…"},
                         new DialogInterface.OnClickListener() {
@@ -743,7 +1192,7 @@ public class FolderPickerActivity extends Activity {
     private void prepareFolderDelete(final File dir) {
         if (canonical(dir).equals(canonical(new File(
                 Environment.getExternalStorageDirectory(), "Android")))) {
-            Toast.makeText(this, "Android and your apps keep their data here, so it can't be deleted",
+            Popup.toast(this, "Android and your apps keep their data here, so it can't be deleted",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -753,7 +1202,7 @@ public class FolderPickerActivity extends Activity {
             if (DownloadStore.STATUS_DONE.equals(it.status)
                     || !canonical(it.savedPart()).startsWith(inside)) continue;
             if (DownloadService.isActive(it.id)) {
-                Toast.makeText(this, "A download is saving into this folder. Cancel it in Stream"
+                Popup.toast(this, "A download is saving into this folder. Cancel it in Stream"
                         + " Grabber first.", Toast.LENGTH_LONG).show();
                 return;
             }
@@ -787,7 +1236,7 @@ public class FolderPickerActivity extends Activity {
                     + (totals[1] > 0 ? " and " + plural(totals[1], "folder") : "")
                     + ", " + DownloadService.fmtSize2(totals[2]) + " in all.";
         }
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new Popup(this).danger(DialogInterface.BUTTON_NEGATIVE)
                 .setTitle("Delete this folder?")
                 .setMessage(StorageLabels.prettyPath(this, dir.getAbsolutePath())
                         + "\n\n" + contents
@@ -812,12 +1261,13 @@ public class FolderPickerActivity extends Activity {
             @Override
             public void run() {
                 final boolean gone = deleteTree(dir);
+                Library.removeDeletedIn(FolderPickerActivity.this, dir);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing() || isDestroyed()) return;
                         busy.dismiss();
-                        Toast.makeText(FolderPickerActivity.this, gone ? "Folder deleted"
+                        Popup.toast(FolderPickerActivity.this, gone ? "Folder deleted"
                                 : "Some of the folder couldn't be deleted", Toast.LENGTH_LONG).show();
                         reloadInPlace();
                     }
@@ -827,7 +1277,9 @@ public class FolderPickerActivity extends Activity {
     }
 
     private AlertDialog showBusy(String message) {
-        return new AlertDialog.Builder(this).setMessage(message).setCancelable(false).show();
+        AlertDialog d = Popup.busy(this, message);
+        d.setCancelable(false);
+        return d;
     }
 
     private static String plural(long n, String noun) {
@@ -869,7 +1321,7 @@ public class FolderPickerActivity extends Activity {
 
     private void selectCurrent() {
         if (showingRoots || currentDir == null) {
-            Toast.makeText(this, "Open a folder first, then press Download here",
+            Popup.toast(this, "Open a folder first, then press Download here",
                     Toast.LENGTH_SHORT).show();
             return;
         }
@@ -893,7 +1345,7 @@ public class FolderPickerActivity extends Activity {
             }
         }
         if (!ok) {
-            Toast.makeText(this,
+            Popup.toast(this,
                     "Can't write to this folder — grant All-Files Access and try again",
                     Toast.LENGTH_LONG).show();
             return;
@@ -915,12 +1367,14 @@ public class FolderPickerActivity extends Activity {
         et.setSingleLine(true);
         et.setText("Stremio");
         et.setSelectAllOnFocus(true);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        et.setBackgroundResource(R.drawable.field_bg);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        et.setPadding(pad * 2 / 3, pad / 2, pad * 2 / 3, pad / 2);
         FrameLayout container = new FrameLayout(this);
         container.setPadding(pad, pad / 2, pad, 0);
         container.addView(et);
 
-        new AlertDialog.Builder(this)
+        new Popup(this)
                 .setTitle("New folder in " + currentDir.getName())
                 .setView(container)
                 .setPositiveButton("Create", new DialogInterface.OnClickListener() {
@@ -929,7 +1383,7 @@ public class FolderPickerActivity extends Activity {
                         String n = et.getText().toString().trim();
                         if (n.length() == 0) return;
                         if (n.contains("/")) {
-                            Toast.makeText(FolderPickerActivity.this,
+                            Popup.toast(FolderPickerActivity.this,
                                     "Folder name can't contain /", Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -951,7 +1405,7 @@ public class FolderPickerActivity extends Activity {
                                 }
                             }
                         } else {
-                            Toast.makeText(FolderPickerActivity.this,
+                            Popup.toast(FolderPickerActivity.this,
                                     "Could not create folder", Toast.LENGTH_SHORT).show();
                         }
                     }

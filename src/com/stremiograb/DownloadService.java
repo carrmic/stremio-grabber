@@ -658,6 +658,7 @@ public class DownloadService extends Service {
                     notifyFinished(safe, finalFile.getAbsolutePath(), subsSaved);
                     DownloadStore.updateStatus(DownloadService.this, itemId,
                             DownloadStore.STATUS_DONE, "");
+                    Library.add(DownloadService.this, finalFile);
                     DownloadState.set(DownloadState.DONE, safe, finalFile.getAbsolutePath(), subsMsg);
                     // The movie is finished either way; missing subtitles are a bonus.
                     DownloadState.subtitlesFor = itemId;
@@ -787,7 +788,7 @@ public class DownloadService extends Service {
     }
 
     /** Downloads small subtitle files bundled in the same torrent next to the video. */
-    private int fetchSubtitles(String hash, File dir, String videoName, String[] subs) {
+    static int fetchSubtitles(String hash, File dir, String videoName, String[] subs) {
         if (subs == null || subs.length == 0) return 0;
         int saved = 0;
         int count = 0;

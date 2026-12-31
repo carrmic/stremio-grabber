@@ -17,6 +17,8 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -25,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Finds English subtitles online, from the same places Stremio uses: its title catalogue
@@ -32,8 +35,11 @@ import java.util.Set;
  */
 final class SubtitleFinder {
     private static final String CATALOGUE = "https://v3-cinemeta.strem.io/catalog/";
+    /** What the search box on IMDb's own site uses. */
+    private static final String IMDB = "https://v3.sg.media-imdb.com/suggestion/x/";
+    private static final String DETAILS = "https://v3-cinemeta.strem.io/meta/";
     private static final String SUBTITLES = "https://opensubtitles-v3.strem.io/subtitles/";
-    private static final int HASH_CHUNK = 65536;
+    static final int HASH_CHUNK = 65536;
 
     private SubtitleFinder() {
     }
@@ -43,6 +49,7 @@ final class SubtitleFinder {
         String id;
         String name;
         int year;
+        String poster = "";
 
         String label() {
             return year > 0 ? name + " (" + year + ")" : name;
@@ -53,8 +60,14 @@ final class SubtitleFinder {
         String url;
         String release;
         String fileName;
+        boolean usual; // the one Stremio plays by itself
+        int match; // how much its name is like the video's, see bestFirst
 
         String label() {
+            // "Star Trek: Voyager (1995)" says nothing about which one it is.
+            if (!fileName.isEmpty() && release.matches(".*\\(\\d{4}\\)")) {
+                return SubtitleMatcher.stem(fileName);
+            }
             return !release.isEmpty() ? release : !fileName.isEmpty() ? fileName : "Unnamed";
         }
     }
@@ -62,10 +75,14 @@ final class SubtitleFinder {
     // ------------------------------------------------------------------ Titles
 
     static List<Title> findTitles(VideoTitle v) throws IOException {
+        return search(v.isEpisode() ? "series" : "movie", v.name);
+    }
+
+    /** By name, with the type "movie" or "series". */
+    static List<Title> search(String type, String name) throws IOException {
         List<Title> out = new ArrayList<Title>();
-        if (v.name.isEmpty()) return out;
-        String type = v.isEpisode() ? "series" : "movie";
-        String json = getText(CATALOGUE + type + "/top/search=" + encode(v.name) + ".json");
+        if (name.isEmpty()) return out;
+        String json = getText(CATALOGUE + type + "/top/search=" + encode(name) + ".json");
         try {
             JSONArray metas = new JSONObject(json).optJSONArray("metas");
             for (int i = 0; metas != null && i < metas.length(); i++) {
@@ -75,12 +92,26 @@ final class SubtitleFinder {
                 t.name = m.optString("name");
                 String info = m.optString("releaseInfo"); // "1968", or "2016-2018" for a show
                 t.year = info.matches("\\d{4}.*") ? Integer.parseInt(info.substring(0, 4)) : 0;
+                t.poster = m.optString("poster");
                 if (t.id.matches("tt\\d+")) out.add(t);
             }
         } catch (JSONException e) {
             throw new IOException("Unexpected answer from the title search");
         }
         return out;
+    }
+
+    /**
+     * The title the library has for a video, or else the one Stremio's player gave when it was
+     * saved. Null if there is only the file name to go by. Sets the season and episode if the
+     * file name has none and Stremio's title tells.
+     */
+    static Title known(Context ctx, File video, VideoTitle v) throws IOException {
+        Title t = Library.known(ctx, video);
+        if (t != null) return t;
+        StremioTitles.Note note = StremioTitles.find(ctx, video);
+        if (note == null) return null;
+        return !note.id.isEmpty() ? note.picked() : named(note, v, video.getName());
     }
 
     /** The one title the file name clearly means, or null if that isn't certain. */
@@ -106,6 +137,239 @@ final class SubtitleFinder {
         return tie ? null : best;
     }
 
+    /**
+     * Tells apart shows that share a name ("Voltron") by the episode's name, when the file
+     * name includes it. Null unless exactly one show fits.
+     */
+    static Title byEpisodeName(VideoTitle v, List<Title> found, String fileName)
+            throws IOException {
+        String want = VideoTitle.key(v.name);
+        if (!v.isEpisode() || want.length() < 3) return null;
+        Title match = null;
+        int asked = 0;
+        for (Title t : found) {
+            if (!VideoTitle.key(t.name).startsWith(want) || asked++ == 6) continue;
+            if (!namesEpisode(getText(DETAILS + "series/" + t.id + ".json"), v, fileName)) continue;
+            if (match != null) return null;
+            match = t;
+        }
+        return match;
+    }
+
+    /**
+     * The movie or show Stremio's player named, which the file name may not. Null if several fit.
+     * Sets the season and episode, if the file name has none, from the episode's name.
+     */
+    static Title named(StremioTitles.Note note, VideoTitle v, String fileName)
+            throws IOException {
+        VideoTitle want = new VideoTitle();
+        want.name = note.title;
+        want.year = v.year;
+        if (!v.isEpisode() && !note.episode.isEmpty()) {
+            Title match = null;
+            int[] at = null;
+            int asked = 0;
+            for (Title t : search("series", note.title)) {
+                if (!VideoTitle.key(t.name).equals(VideoTitle.key(note.title))) continue;
+                if (asked++ == 6) break;
+                int[] found = episodeCalled(getText(DETAILS + "series/" + t.id + ".json"),
+                        note.episode);
+                if (found == null) continue;
+                if (match != null) return null;
+                match = t;
+                at = found;
+            }
+            if (match != null) {
+                v.season = at[0];
+                v.episode = at[1];
+                return match;
+            }
+        }
+        List<Title> found = search(v.isEpisode() ? "series" : "movie", note.title);
+        Title t = certain(want, found);
+        if (t == null && want.year > 0) {
+            want.year = 0; // the file name's may be wrong, or an episode's own
+            t = certain(want, found);
+        }
+        if (t == null && v.isEpisode()) t = sameNamed(note, v, found, fileName);
+        return t != null ? t : missing(want, v.isEpisode(), found);
+    }
+
+    /**
+     * Tells apart shows with the very same name ("Scrubs", from 2001 and 2026): the one whose
+     * episode of that number has the name Stremio's player gave, or else one in the file name, or
+     * else the only one that has come that far. Null if that doesn't leave exactly one.
+     */
+    private static Title sameNamed(StremioTitles.Note note, VideoTitle v, List<Title> found,
+                                   String fileName) throws IOException {
+        List<Title> byPlayer = new ArrayList<Title>();
+        List<Title> byFile = new ArrayList<Title>();
+        List<Title> aired = new ArrayList<Title>();
+        int asked = 0;
+        for (Title t : found) {
+            if (t.year == 0 || !VideoTitle.key(t.name).equals(VideoTitle.key(note.title))) continue;
+            if (asked++ == 6) break;
+            String show = getText(DETAILS + "series/" + t.id + ".json");
+            String episode = episodeName(show, v);
+            if (episode == null) continue;
+            aired.add(t);
+            if (!episode.isEmpty() && episode.equals(VideoTitle.key(note.episode))
+                    || namesEpisode(show, v, note.episode)) byPlayer.add(t);
+            if (namesEpisode(show, v, fileName)) byFile.add(t);
+        }
+        for (List<Title> fits : Arrays.asList(byPlayer, byFile, aired)) {
+            if (fits.size() == 1) return fits.get(0);
+            if (fits.size() > 1) return null;
+        }
+        return null;
+    }
+
+    /** What the show calls this season and episode, as a key; null if it hasn't been on yet. */
+    private static String episodeName(String showJson, VideoTitle v) throws IOException {
+        SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        String today = day.format(new Date());
+        try {
+            JSONArray episodes = new JSONObject(showJson).getJSONObject("meta")
+                    .optJSONArray("videos");
+            for (int i = 0; episodes != null && i < episodes.length(); i++) {
+                JSONObject e = episodes.getJSONObject(i);
+                if (!isEpisode(e, v)) continue;
+                String released = e.optString("released");
+                if (released.length() >= 10 && released.substring(0, 10).compareTo(today) > 0) {
+                    return null;
+                }
+                return VideoTitle.key(e.optString("name"));
+            }
+            return null;
+        } catch (JSONException e) {
+            throw new IOException("Unexpected answer from the title search");
+        }
+    }
+
+    /**
+     * The catalogue has titles its own search doesn't find, such as many short films. For one of
+     * those, IMDb's search gives the id to ask for it by. Null if the catalogue did find that
+     * name (so it is only unclear which one), or if it isn't certain here either.
+     */
+    static Title missing(VideoTitle v, boolean show, List<Title> found) {
+        String want = VideoTitle.key(v.name);
+        if (want.isEmpty()) return null;
+        for (Title t : found) {
+            if (t.year > 0 && VideoTitle.key(t.name).equals(want)) return null;
+        }
+        try {
+            Title t = certain(v, imdbTitles(getText(IMDB + encode(v.name) + ".json"), show));
+            if (t == null) return null;
+            JSONObject m = new JSONObject(getText(DETAILS + (show ? "series/" : "movie/")
+                    + t.id + ".json")).optJSONObject("meta");
+            if (m == null || !t.id.equals(m.optString("id"))) return null;
+            t.poster = m.optString("poster");
+            return t;
+        } catch (IOException | JSONException e) {
+            return null; // it is only a second try
+        }
+    }
+
+    static List<Title> imdbTitles(String json, boolean show) throws JSONException {
+        List<Title> out = new ArrayList<Title>();
+        JSONArray all = new JSONObject(json).optJSONArray("d");
+        for (int i = 0; all != null && i < all.length(); i++) {
+            JSONObject o = all.optJSONObject(i);
+            if (o == null || !o.optString("id").matches("tt\\d+")) continue;
+            String kind = o.optString("qid");
+            if (!kind.matches(show ? "tvSeries|tvMiniSeries"
+                    : "movie|short|tvMovie|tvShort|tvSpecial|video")) continue;
+            Title t = new Title();
+            t.id = o.optString("id");
+            t.name = o.optString("l");
+            t.year = o.optInt("y");
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** {season, episode}, or null unless exactly one has that name. */
+    static int[] episodeCalled(String showJson, String name) throws IOException {
+        try {
+            JSONArray episodes = new JSONObject(showJson).getJSONObject("meta")
+                    .optJSONArray("videos");
+            int[] out = null;
+            for (int i = 0; episodes != null && i < episodes.length(); i++) {
+                JSONObject e = episodes.getJSONObject(i);
+                if (!VideoTitle.key(name).equals(VideoTitle.key(e.optString("name")))) continue;
+                int number = e.optInt("episode", e.optInt("number", 0));
+                if (number <= 0) continue;
+                if (out != null) return null;
+                out = new int[]{e.optInt("season"), number};
+            }
+            return out;
+        } catch (JSONException e) {
+            throw new IOException("Unexpected answer from the title search");
+        }
+    }
+
+    /**
+     * What the catalogue says about a title: "about", "runtime", "rating", "genres", and
+     * "episode" (its name), leaving out what it doesn't have. For an episode, "about" is the
+     * episode's own description if there is one.
+     */
+    static JSONObject details(Title t, VideoTitle v) throws IOException {
+        String json = getText(DETAILS + (v.isEpisode() ? "series/" : "movie/") + t.id + ".json");
+        try {
+            JSONObject m = new JSONObject(json).getJSONObject("meta");
+            JSONObject out = new JSONObject();
+            putText(out, "about", clean(m, "description"));
+            putText(out, "runtime", clean(m, "runtime"));
+            putText(out, "rating", clean(m, "imdbRating"));
+            JSONArray genres = m.optJSONArray("genres");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; genres != null && i < genres.length() && i < 3; i++) {
+                sb.append(i == 0 ? "" : ", ").append(genres.optString(i));
+            }
+            putText(out, "genres", sb.toString());
+            JSONArray episodes = v.isEpisode() ? m.optJSONArray("videos") : null;
+            for (int i = 0; episodes != null && i < episodes.length(); i++) {
+                JSONObject e = episodes.getJSONObject(i);
+                if (!isEpisode(e, v)) continue;
+                putText(out, "episode", clean(e, "name"));
+                putText(out, "about", clean(e, "overview"));
+                break;
+            }
+            return out;
+        } catch (JSONException e) {
+            throw new IOException("Unexpected answer from the title search");
+        }
+    }
+
+    private static void putText(JSONObject o, String field, String text) throws JSONException {
+        if (!text.isEmpty()) o.put(field, text);
+    }
+
+    private static boolean isEpisode(JSONObject e, VideoTitle v) {
+        return e.optInt("season", -1) == v.season
+                && e.optInt("episode", e.optInt("number", -1)) == v.episode;
+    }
+
+    /** Whether the show's own name for this season and episode is in the file name. */
+    static boolean namesEpisode(String showJson, VideoTitle v, String fileName)
+            throws IOException {
+        try {
+            JSONArray episodes = new JSONObject(showJson).getJSONObject("meta")
+                    .optJSONArray("videos");
+            for (int i = 0; episodes != null && i < episodes.length(); i++) {
+                JSONObject e = episodes.getJSONObject(i);
+                if (!isEpisode(e, v)) continue;
+                String name = VideoTitle.key(e.optString("name"));
+                // "Pilot" or "Episode 1" would fit any show.
+                if (name.length() >= 6 && !name.matches("episode\\d+")
+                        && VideoTitle.key(fileName).contains(name)) return true;
+            }
+            return false;
+        } catch (JSONException e) {
+            throw new IOException("Unexpected answer from the title search");
+        }
+    }
+
     // ------------------------------------------------------------------ Subtitles
 
     /**
@@ -117,7 +381,7 @@ final class SubtitleFinder {
         String extra = "filename=" + encode(video.getName());
         String hash = videoHash(video);
         if (hash != null) {
-            extra = "videoHash=" + hash + "&videoSize=" + video.length() + "&" + extra;
+            extra = "videoHash=" + hash + "&videoSize=" + Streams.sizeOf(video) + "&" + extra;
         }
         String json = getText(SUBTITLES + (v.isEpisode() ? "series/" : "movie/")
                 + encode(id) + "/" + extra + ".json");
@@ -142,30 +406,69 @@ final class SubtitleFinder {
         return o.isNull(field) ? "" : o.optString(field).trim();
     }
 
-    /** Keeps the first (Stremio's pick) in place and puts the closest releases right after it. */
-    static List<Subtitle> forChoosing(List<Subtitle> subs, String videoName) {
-        if (subs.size() < 3) return subs;
+    /**
+     * Puts the ones made for a release like this one first, as another release can start at
+     * another time. The service doesn't look at the file name, and even lists other episodes.
+     * Equal ones stay in its own order, so without anything to go by its first one stays first.
+     */
+    static List<Subtitle> bestFirst(List<Subtitle> subs, String videoName, final VideoTitle v) {
+        if (!subs.isEmpty()) subs.get(0).usual = true;
         final Set<String> want = words(SubtitleMatcher.stem(videoName));
-        List<Subtitle> rest = new ArrayList<Subtitle>(subs.subList(1, subs.size()));
-        Collections.sort(rest, new Comparator<Subtitle>() {
+        // Every one of them is for this title, and "S01E04" is compared as a number.
+        want.removeAll(words(v.name));
+        want.removeAll(Arrays.asList("and", "the", "of", "a", "in", "to", "en", "eng", "english"));
+        for (String w : new ArrayList<String>(want)) {
+            if (w.matches("(19|20)\\d\\d|s\\d+|e\\d+|s\\d+e\\d+|\\d+x\\d+")) want.remove(w);
+        }
+        for (Subtitle s : subs) {
+            Set<String> has = words(s.release + " " + s.fileName);
+            s.match = 0;
+            for (String w : want) {
+                if (has.contains(w)) s.match += COMMON.matcher(w).matches() ? 1 : 3;
+            }
+            int episode = v.isEpisode() ? sameEpisode(s, v) : 0;
+            s.match += episode < 0 ? OTHER_EPISODE : episode;
+            if (has.contains("forced")) s.match += FORCED;
+        }
+        List<Subtitle> out = new ArrayList<Subtitle>(subs);
+        Collections.sort(out, new Comparator<Subtitle>() {
             @Override
             public int compare(Subtitle a, Subtitle b) {
-                return shared(b) - shared(a);
-            }
-
-            private int shared(Subtitle s) {
-                Set<String> w = words(s.release + " " + s.fileName);
-                w.retainAll(want);
-                return w.size();
+                return Integer.compare(b.match, a.match);
             }
         });
-        rest.add(0, subs.get(0));
-        return rest;
+        return out;
     }
 
+    private static final int OTHER_EPISODE = -1000;
+    /** Those only have the few lines that are in another language. */
+    private static final int FORCED = -500;
+    /** Says little about which release it is: picture size, codecs and bare numbers. */
+    private static final Pattern COMMON = Pattern.compile(
+            "\\d+[pi]?|4k|uhd|[xh]26[45]|hevc|avc|xvid|divx|10bit|aac|ac3|e?ac3|ddp?|dts|hdr|.");
+
+    /** 1 if its name has the same season and episode, -1 if another one, 0 if none. */
+    private static int sameEpisode(Subtitle s, VideoTitle v) {
+        int out = 0;
+        for (String name : new String[]{s.release, s.fileName}) {
+            VideoTitle t = VideoTitle.parse(name + ".srt");
+            if (!t.isEpisode()) continue;
+            if (t.season != v.season || t.episode != v.episode) return -1;
+            out = 1;
+        }
+        return out;
+    }
+
+    /** In small letters, with the different ways to write where a release came from made equal. */
     private static Set<String> words(String s) {
-        return new HashSet<String>(Arrays.asList(
-                s.toLowerCase(Locale.US).split("[^\\p{L}\\p{N}]+")));
+        s = s.toLowerCase(Locale.US)
+                .replaceAll("(?<![a-z0-9])(blu[ ._-]?ray|b[dr][ ._-]?rip)(?![a-z0-9])", "bluray")
+                .replaceAll("(?<![a-z0-9])web[ ._-]?(dl|rip)(?![a-z0-9])", "web")
+                .replaceAll("(?<![a-z0-9])dvd[ ._-]?(rip|scr)?(?![a-z0-9])", "dvd ")
+                .replaceAll("(?<![a-z0-9])([xh])[ ._]?(26[45])(?![a-z0-9])", "$1$2");
+        Set<String> out = new HashSet<String>(Arrays.asList(s.split("[^\\p{L}\\p{N}]+")));
+        out.remove("");
+        return out;
     }
 
     /** Where the chosen subtitle is saved; a different choice later replaces it. */
@@ -224,17 +527,24 @@ final class SubtitleFinder {
 
     /** OpenSubtitles' fingerprint of a video: its size plus the sum of its first and last 64 KB. */
     static String videoHash(File video) throws IOException {
+        if (Streams.is(video)) return Streams.hashOf(video);
         long size = video.length();
         if (size < 2 * HASH_CHUNK) return null;
-        long sum = size;
-        byte[] buf = new byte[HASH_CHUNK];
+        byte[] start = new byte[HASH_CHUNK], end = new byte[HASH_CHUNK];
         try (RandomAccessFile f = new RandomAccessFile(video, "r")) {
-            for (long at : new long[]{0, size - HASH_CHUNK}) {
-                f.seek(at);
-                f.readFully(buf);
-                ByteBuffer b = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-                while (b.hasRemaining()) sum += b.getLong();
-            }
+            f.readFully(start);
+            f.seek(size - HASH_CHUNK);
+            f.readFully(end);
+        }
+        return videoHash(size, start, end);
+    }
+
+    /** From the video's size and at least its first and last 64 KB. */
+    static String videoHash(long size, byte[] start, byte[] end) {
+        long sum = size;
+        for (byte[] part : new byte[][]{start, end}) {
+            ByteBuffer b = ByteBuffer.wrap(part, 0, HASH_CHUNK).order(ByteOrder.LITTLE_ENDIAN);
+            while (b.hasRemaining()) sum += b.getLong();
         }
         return String.format("%016x", sum);
     }
@@ -242,8 +552,8 @@ final class SubtitleFinder {
     // ------------------------------------------------------------------ Automatic
 
     /**
-     * Adds English subtitles to a finished video that has none, using the same file Stremio
-     * would. Returns a short note for the downloads list, or "" if there was nothing to do.
+     * Adds English subtitles to a finished video that has none: the ones that suit its file
+     * name best, or else those Stremio would use. Returns a short note for the downloads list, or "" if there was nothing to do.
      */
     static String addIfMissing(Context ctx, File video) {
         if (!SubtitleMatcher.isVideo(video.getName())) return "";
@@ -255,13 +565,18 @@ final class SubtitleFinder {
         }
         if (VideoTracks.hasEnglishSubtitles(video)) return "";
         try {
-            VideoTitle v = VideoTitle.parse(video.getName());
-            Title title = certain(v, findTitles(v));
+            VideoTitle v = Library.parse(ctx, video);
+            Title title = known(ctx, video, v);
+            if (title == null) title = certain(v, findTitles(v));
             if (title == null) return "No subtitles (not sure which title this is)";
             List<Subtitle> subs = find(title, v, video);
             if (subs.isEmpty()) return "No English subtitles found";
-            save(subs.get(0), video);
-            SubtitleDelay.noteDownloaded(ctx, video, true);
+            // A delay set in Stremio is for the one that it plays.
+            Long set = StremioDelays.get(ctx, video.getName(), Streams.sizeOf(video));
+            Subtitle best = bestFirst(subs, video.getName(), v).get(0);
+            if (set != null && set != 0) best = subs.get(0);
+            save(best, video);
+            SubtitleDelay.noteDownloaded(ctx, video, best.usual);
             Long delay = SubtitleDelay.applyFromStremio(ctx, video);
             return "English subtitles added" + (delay == null || delay == 0 ? ""
                     : ", delay " + SubtitleDelay.label(delay));
@@ -280,7 +595,7 @@ final class SubtitleFinder {
         return new String(get(url, 8 * 1024 * 1024), "UTF-8");
     }
 
-    private static byte[] get(String url, int limit) throws IOException {
+    static byte[] get(String url, int limit) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setConnectTimeout(8000);

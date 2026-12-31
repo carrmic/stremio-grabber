@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.stremiograb"
-    android:versionCode="44"
-    android:versionName="3.21">
+    android:versionCode="117"
+    android:versionName="3.94">
 
     <uses-sdk
         android:minSdkVersion="24"
@@ -84,6 +84,57 @@
             android:name=".OptionsActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ThemeActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ChooseActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".PickTitleActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".PlayersActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ReturnActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ExternalActivity"
+            android:exported="false" />
+
+        <!-- Puts Grabber in the list Stremio opens with Player > External. Only for addresses on
+             this device, so it isn't offered for videos from other apps. The two are the same;
+             see ExternalActivity.askAgain. -->
+        <activity-alias
+            android:name=".ExternalA"
+            android:targetActivity=".ExternalActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="http" android:host="127.0.0.1" android:mimeType="video/*" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ExternalB"
+            android:targetActivity=".ExternalActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="http" android:host="127.0.0.1" android:mimeType="video/*" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Runs in its own small process because Android keeps it running. -->
         <service
             android:name=".DelayHelper"
@@ -97,6 +148,18 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/delay_helper" />
+        </service>
+
+        <!-- For controlling Stremio's player. It never reads notifications: see the class. -->
+        <service
+            android:name=".StremioSession$Access"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:process=":helper">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <receiver

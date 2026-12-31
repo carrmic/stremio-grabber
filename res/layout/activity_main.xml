@@ -129,7 +129,22 @@
             style="@style/TvButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Download This Stream…" />
+            android:text="Download Video File" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:text="or"
+            android:textColor="@color/text_muted"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/btn_add_stream"
+            style="@style/TvButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Add Stream to Library" />
 
         <Button
             android:id="@+id/btn_grant"
@@ -154,7 +169,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="No downloads yet. Press DOWNLOAD THIS STREAM… to save what's playing in Stremio."
+        android:text="No downloads yet. Press DOWNLOAD VIDEO FILE to save what's playing in Stremio."
         android:textColor="@color/text_muted"
         android:textSize="14sp" />
 

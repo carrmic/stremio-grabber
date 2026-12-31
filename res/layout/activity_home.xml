@@ -1,20 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Two looks, chosen in the options: posters on the right, or artwork behind it all. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:focusable="false"
-    android:descendantFocusability="afterDescendants"
     android:background="@color/bg">
+
+    <!-- Has the focus until a button is pressed, so that nothing is highlighted. -->
+    <View
+        android:id="@+id/home_nothing"
+        android:layout_width="1px"
+        android:layout_height="1px"
+        android:defaultFocusHighlightEnabled="false"
+        android:focusable="true"
+        android:focusableInTouchMode="true" />
+
+    <FrameLayout
+        android:id="@+id/home_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginLeft="200dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/home_backdrop"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/home_backdrop_shade" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/home_posters"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/home_glow"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/home_poster_2"
+            android:layout_width="158dp"
+            android:layout_height="237dp"
+            android:layout_marginLeft="508dp"
+            android:layout_marginTop="196dp"
+            android:background="@drawable/poster_shape"
+            android:elevation="6dp"
+            android:foreground="@drawable/poster_frame"
+            android:rotation="-9"
+            android:scaleType="centerCrop" />
+
+        <ImageView
+            android:id="@+id/home_poster_3"
+            android:layout_width="158dp"
+            android:layout_height="237dp"
+            android:layout_marginLeft="742dp"
+            android:layout_marginTop="196dp"
+            android:background="@drawable/poster_shape"
+            android:elevation="6dp"
+            android:foreground="@drawable/poster_frame"
+            android:rotation="9"
+            android:scaleType="centerCrop" />
+
+        <ImageView
+            android:id="@+id/home_poster_1"
+            android:layout_width="188dp"
+            android:layout_height="282dp"
+            android:layout_marginLeft="613dp"
+            android:layout_marginTop="158dp"
+            android:background="@drawable/poster_shape"
+            android:elevation="14dp"
+            android:foreground="@drawable/poster_frame"
+            android:rotation="0"
+            android:scaleType="centerCrop" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
         android:orientation="vertical"
         android:paddingLeft="56dp"
         android:paddingRight="56dp"
-        android:paddingTop="44dp"
-        android:paddingBottom="24dp">
+        android:paddingTop="30dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -56,13 +126,25 @@
                 android:layout_weight="1" />
 
             <ImageButton
+                android:id="@+id/btn_browse_files"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:layout_marginEnd="14dp"
+                android:background="@drawable/btn_bg_main"
+                android:contentDescription="Browse Files"
+                android:focusable="true"
+                android:nextFocusDown="@+id/btn_start_grabber"
+                android:padding="12dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_home_folder" />
+
+            <ImageButton
                 android:id="@+id/btn_options"
                 android:layout_width="52dp"
                 android:layout_height="52dp"
-                android:background="@drawable/btn_bg"
+                android:background="@drawable/btn_bg_main"
                 android:contentDescription="Options"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/btn_start_grabber"
                 android:src="@drawable/ic_gear" />
         </LinearLayout>
@@ -75,56 +157,198 @@
             android:textColor="@color/text_muted"
             android:textSize="16sp" />
 
-        <Button
+        <LinearLayout
             android:id="@+id/btn_start_grabber"
-            style="@style/TvButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="34dp"
-            android:layout_marginEnd="0dp"
-            android:nextFocusUp="@id/btn_options"
-            android:nextFocusRight="@id/btn_options"
-            android:minHeight="66dp"
-            android:minWidth="430dp"
-            android:textSize="22sp"
-            android:text="Stream Grabber" />
+            android:layout_width="410dp"
+            android:layout_height="92dp"
+            android:layout_marginTop="38dp"
+            android:background="@drawable/home_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18dp"
+            android:paddingRight="16dp">
 
-        <TextView
-            android:id="@+id/home_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="No download running."
-            android:textColor="@color/text_muted"
-            android:textSize="15sp"
-            android:maxLines="3" />
+            <ImageView
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/home_tile"
+                android:backgroundTint="@color/accent"
+                android:backgroundTintMode="src_in"
+                android:importantForAccessibility="no"
+                android:scaleType="center"
+                android:src="@drawable/ic_home_grab" />
 
-        <Button
-            android:id="@+id/btn_browse_files"
-            style="@style/TvButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:layout_marginEnd="0dp"
-            android:minHeight="66dp"
-            android:minWidth="430dp"
-            android:textSize="22sp"
-            android:text="Browse files" />
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="18dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Videos and files on internal storage and USB drives — open them in Stremio, VLC, or another player."
-            android:textColor="@color/text_muted"
-            android:textSize="14sp" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Stream Grabber"
+                    android:textColor="@color/text_primary"
+                    android:textSize="22sp" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="30dp"
-            android:text="Backing out of Stream Grabber keeps downloads running in the background, so you can browse files while it downloads."
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
+                <TextView
+                    android:id="@+id/home_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text=""
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/home_status_more"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btn_library"
+            android:layout_width="410dp"
+            android:layout_height="92dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/home_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18dp"
+            android:paddingRight="16dp">
+
+            <ImageView
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/home_tile"
+                android:backgroundTint="@color/fill_start"
+                android:backgroundTintMode="src_in"
+                android:importantForAccessibility="no"
+                android:scaleType="center"
+                android:src="@drawable/ic_home_library" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="18dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Library"
+                    android:textColor="@color/text_primary"
+                    android:textSize="22sp" />
+
+                <TextView
+                    android:id="@+id/home_library_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text="Everything you've saved"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btn_third"
+            android:layout_width="410dp"
+            android:layout_height="92dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/home_row"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18dp"
+            android:paddingRight="16dp">
+
+            <ImageView
+                android:id="@+id/home_third_icon"
+                android:backgroundTintMode="src_in"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/home_tile"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="18dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/home_third_name"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text=""
+                    android:textColor="@color/text_primary"
+                    android:textSize="22sp" />
+
+                <TextView
+                    android:id="@+id/home_third_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text=""
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
-</ScrollView>
+
+    <!-- Names of the two small buttons, while they are highlighted. -->
+    <TextView
+        android:id="@+id/home_browse_name"
+        android:layout_width="120dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginRight="88dp"
+        android:layout_marginTop="86dp"
+        android:gravity="center_horizontal"
+        android:shadowColor="#FF000000"
+        android:shadowRadius="6"
+        android:text="Browse Files"
+        android:textColor="@color/text_primary"
+        android:textSize="14sp"
+        android:visibility="invisible" />
+
+    <TextView
+        android:id="@+id/home_options_name"
+        android:layout_width="120dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|right"
+        android:layout_marginRight="22dp"
+        android:layout_marginTop="86dp"
+        android:gravity="center_horizontal"
+        android:shadowColor="#FF000000"
+        android:shadowRadius="6"
+        android:text="Options"
+        android:textColor="@color/text_primary"
+        android:textSize="14sp"
+        android:visibility="invisible" />
+</FrameLayout>

@@ -153,7 +153,7 @@ final class SubtitleDelay {
      * @return the delay, or null if nothing was changed
      */
     static synchronized Long applyFromStremio(Context ctx, File video) {
-        Long ms = StremioDelays.get(ctx, video.getName(), video.length());
+        Long ms = StremioDelays.get(ctx, video.getName(), Streams.sizeOf(video));
         File sub = SubtitleFinder.fileFor(video);
         if (ms == null || !sub.isFile()) return null;
         try {

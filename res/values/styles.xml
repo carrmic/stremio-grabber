@@ -11,6 +11,44 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <style name="LoadingPage" parent="AppTheme">
+        <item name="android:windowBackground">@drawable/loading_bg</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowIsFloating">false</item>
+    </style>
+
+    <!-- Every pop-up, see Popup.java. -->
+    <style name="Popup" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/popup_bg</item>
+        <item name="android:windowAnimationStyle">@style/PopupMotion</item>
+        <item name="android:windowTitleStyle">@style/PopupTitle</item>
+        <item name="android:backgroundDimAmount">0.8</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="android:buttonBarPositiveButtonStyle">@style/TvButton</item>
+        <item name="android:buttonBarNegativeButtonStyle">@style/TvButton</item>
+        <item name="android:buttonBarNeutralButtonStyle">@style/TvButton</item>
+    </style>
+
+    <style name="PopupMotion">
+        <item name="android:windowEnterAnimation">@anim/popup_in</item>
+        <item name="android:windowExitAnimation">@anim/popup_out</item>
+    </style>
+
+    <style name="PopupTitle">
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:textSize">21sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+
+    <!-- The large buttons on the home screen and in the options. -->
+    <style name="MainButton" parent="TvButton">
+        <item name="android:background">@drawable/btn_bg_main</item>
+    </style>
+
     <style name="TvButton">
         <item name="android:background">@drawable/btn_bg</item>
         <item name="android:backgroundTint">@null</item>
@@ -23,7 +61,8 @@
         <item name="android:paddingRight">18dp</item>
         <item name="android:stateListAnimator">@null</item>
         <item name="android:focusable">true</item>
-        <item name="android:focusableInTouchMode">true</item>
+        <!-- Not in touch mode: a click or tap would only move the highlight to the button. -->
+        <item name="android:focusableInTouchMode">false</item>
         <item name="android:clickable">true</item>
         <item name="android:layout_marginEnd">10dp</item>
     </style>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lets the artwork fade into the background on the left and at the bottom. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="0"
+                android:centerX="0.35"
+                android:startColor="@color/bg"
+                android:centerColor="#C00E1116"
+                android:endColor="#260E1116" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="90"
+                android:centerY="0.35"
+                android:startColor="@color/bg"
+                android:centerColor="#000E1116"
+                android:endColor="#000E1116" />
+        </shape>
+    </item>
+</layer-list>
